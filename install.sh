@@ -477,6 +477,20 @@ ok "OpenCode CLI $CLI_VER"
 # ── 8. PRoot launcher (never replaces the original opencode) ──
 if [ "$MODE" = "proot" ]; then
     THOME="${TERMUX_HOME:-/data/data/com.termux/files/home}"
+    # Android supplementary GIDs are missing from the distro /etc/group; register
+    # them once so `groups` stops printing "cannot find name for group ID".
+    pgroup=""
+    for c in "$PREFIX/var/lib/proot-distro/containers/ubuntu/rootfs/etc/group" \
+             "$PREFIX/var/lib/proot-distro/installed-rootfs/ubuntu/etc/group"; do
+        [ -f "$c" ] && pgroup="$c" && break
+    done
+    if [ -n "$pgroup" ]; then
+        [ -f "$pgroup.bak-asanagi" ] || cp -a "$pgroup" "$pgroup.bak-asanagi" 2>/dev/null || true
+        for gid in $(id -G 2>/dev/null); do
+            case "$gid" in ''|*[!0-9]*) continue ;; esac
+            grep -qE "^[^:]+:[^:]*:$gid:" "$pgroup" || printf 'asanagi-g%s:x:%s:\n' "$gid" "$gid" >> "$pgroup"
+        done
+    fi
     for name in asanagi opencode-asanagi; do
         cat > "$BIN_DIR/$name" << EOF
 #!/usr/bin/env bash

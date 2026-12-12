@@ -33,7 +33,7 @@ bash "/storage/emulated/0/Asanagi Code/install.sh"
 
 The launcher is installed as **`asanagi`** (and `opencode-asanagi`). The gateway on `127.0.0.1:8123` must already be running in Termux (`opencode-proxy start`). For the full installation, use native Termux.
 
-`asanagi serve` is supported in PRoot: the launcher changes to a real home directory first, because a bind-mounted `storage/shared/Documents` path can abort the CLI with a `compare_paths2` assertion. To remove Android group-ID warnings on login, run `bash scripts/fix-proot-groups.sh` in Termux and restart the PRoot session.
+`asanagi serve` is supported in PRoot: the launcher changes to a real home directory first, because a bind-mounted `storage/shared/Documents` path can abort the CLI with a `compare_paths2` assertion. Android group-ID warnings are registered automatically during a PRoot install; for an already-installed distro, run `bash scripts/fix-proot-groups.sh` once in Termux and restart the PRoot session.
 
 ### Claude Code via local gateway
 
