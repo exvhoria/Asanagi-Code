@@ -23,8 +23,11 @@ while true; do
         # otherwise the healer would never repair a fully dead listener.
         fail=$((fail + 1))
         issues=$(printf '%s' "$H" | jq -r '.issues[]?' 2>/dev/null || true)
-        say "bad health ${fail}/3: ${issues:-unreachable}"
-        if [ "$fail" -ge 3 ]; then
+        # A dead listener needs a faster response than a stale catalog.
+        limit=3
+        [ -z "$H" ] && limit=2
+        say "bad health ${fail}/${limit}: ${issues:-unreachable}"
+        if [ "$fail" -ge "$limit" ]; then
             say "applying repair-gateway.sh"
             bash "$GW/repair-gateway.sh" >> "$LOG" 2>&1 \
                 && say "repair finished" || say "repair failed; retry next cycle"

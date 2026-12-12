@@ -99,7 +99,7 @@ start_proxy() {
         export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
         export SSL_CERT_DIR="$PREFIX/etc/ssl/certs"
         export GOMEMLIMIT="${GOMEMLIMIT:-160MiB}"
-        ( cd "$BASE_DIR" && exec nohup "$BIN" -config "$CONFIG" ) \
+        ( cd "$BASE_DIR" && exec setsid nohup "$BIN" -config "$CONFIG" ) \
             </dev/null >> "$LOG_FILE" 2>&1 9>&- &
         pid=$!
         printf '%s\n' "$pid" > "$PID_FILE"

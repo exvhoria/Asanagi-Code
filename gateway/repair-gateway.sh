@@ -44,7 +44,7 @@ cd "$GW" || exit 1
 export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
 export SSL_CERT_DIR="$PREFIX/etc/ssl/certs"
 export GOMEMLIMIT="${GOMEMLIMIT:-160MiB}"
-nohup "$BIN" -config "$CFG" >> "$GW/proxy.log" 2>&1 &
+setsid nohup "$BIN" -config "$CFG" >> "$GW/proxy.log" 2>&1 < /dev/null &
 NEWPID=$!
 echo "$NEWPID" > "$GW/proxy.pid"
 log "  pid=$NEWPID"

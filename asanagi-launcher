@@ -174,7 +174,7 @@ ensure_gateway() {
             watchdog2.sh) pat='\.opencode-proxy/watchdog2\.sh' ;;
             *)            pat="${helper//./\\.}" ;;
         esac
-        pgrep -f "$pat" >/dev/null 2>&1 || nohup "$gw/$helper" </dev/null >/dev/null 2>&1 &
+        pgrep -f "$pat" >/dev/null 2>&1 || setsid nohup "$gw/$helper" </dev/null >/dev/null 2>&1 &
     done
 
     if gw_ready; then return 0; fi
