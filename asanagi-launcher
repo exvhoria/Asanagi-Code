@@ -148,6 +148,14 @@ gw_ready() {
     curl -fsS --max-time 4 "$GATEWAY_URL/healthz" 2>/dev/null |
         jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
 }
+sync_models_once() {
+    local d
+    for d in "${REPO_CANDIDATES[@]}"; do
+        [ -f "$d/scripts/sync-models.sh" ] || continue
+        bash "$d/scripts/sync-models.sh" >/dev/null 2>&1 || true
+        break
+    done
+}
 ensure_gateway() {
     # A wake lock prevents CPU sleep, not Android's process killer.
     command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock >/dev/null 2>&1 || true
@@ -177,7 +185,7 @@ ensure_gateway() {
         pgrep -f "$pat" >/dev/null 2>&1 || setsid nohup "$gw/$helper" </dev/null >/dev/null 2>&1 &
     done
 
-    if gw_ready; then return 0; fi
+    if gw_ready; then sync_models_once; return 0; fi
 
     echo -e "${YELLOW}[*] Gateway degraded/down — running clean repair...${NC}"
     if [ -x "$gw/repair-gateway.sh" ]; then
@@ -186,7 +194,7 @@ ensure_gateway() {
         "$PROXY_CLI" start >/dev/null 2>&1 || true
     fi
     for _ in $(seq 1 30); do
-        if gw_ready; then echo -e "${GREEN}[+] Gateway ready${NC}"; return 0; fi
+        if gw_ready; then echo -e "${GREEN}[+] Gateway ready${NC}"; sync_models_once; return 0; fi
         sleep 2
     done
     echo -e "${RED}[-] Gateway still unavailable. Check: $gw/proxy.log${NC}"

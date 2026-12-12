@@ -232,9 +232,10 @@ if [ "$MODE" = "termux" ]; then
         dl "$REPO/gateway/repair-gateway.sh" "$GW/repair-gateway.sh"
         dl "$REPO/gateway/dns-healer.sh" "$GW/dns-healer.sh"
         [ -f "$GW/gateway-supervisor.warp-desired" ] || dl "$REPO/gateway/gateway-supervisor.warp-desired" "$GW/gateway-supervisor.warp-desired"
+        dl "$REPO/scripts/sync-models.sh" "$LIBEXEC/sync-models.sh"
         dl "$REPO/asanagi-launcher"            "$BIN_DIR/opencode"
         chmod +x "$BIN_DIR/opencode" "$BIN_DIR/opencode-proxy" "$GW/watchdog.sh" "$GW/watchdog2.sh" \
-            "$GW/supervisor-keeper.sh" "$GW/repair-gateway.sh" "$GW/dns-healer.sh"
+            "$GW/supervisor-keeper.sh" "$GW/repair-gateway.sh" "$GW/dns-healer.sh" "$LIBEXEC/sync-models.sh"
         ln -sfn "$BIN_DIR/opencode" "$SYS_BIN/asanagi"
         # Stabilize the WARP egress pool: on a 429 storm the original watchdog
         # wiped state files and restarted the gateway, which minted a fresh
@@ -568,7 +569,8 @@ if [ "$MODE" = "termux" ]; then
     nohup "$GW/watchdog2.sh" </dev/null >/dev/null 2>&1 &
     nohup "$GW/supervisor-keeper.sh" </dev/null >/dev/null 2>&1 &
     nohup "$GW/dns-healer.sh" </dev/null >/dev/null 2>&1 &
-    ok "gateway + watchdog + supervisor + dns healer"
+    [ -x "$LIBEXEC/sync-models.sh" ] && bash "$LIBEXEC/sync-models.sh" >/dev/null 2>&1 || true
+    ok "gateway + watchdog + supervisor + dns healer + live model sync"
 else
     if curl -fsS --max-time 5 http://127.0.0.1:8123/healthz >/dev/null 2>&1; then
         ok "Termux gateway reachable"

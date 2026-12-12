@@ -24,6 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
+- **Stale model list / "Penyedia menolak permintaan"**: added
+  `scripts/sync-models.sh`. The launcher and installer now rebuild the
+  `asanagi` provider model map from the gateway's live `/v1/models`, so retired
+  free models (e.g. `longcat-2.5-free`) disappear automatically instead of
+  being offered and rejected.
 - **`asanagi` preflight self-repair**: every invocation now brings up the
   watchdogs, `supervisor-keeper.sh` and `dns-healer.sh` first, then checks
   `/healthz`. If the gateway is down/degraded it runs `repair-gateway.sh`
