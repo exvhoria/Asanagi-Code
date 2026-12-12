@@ -24,6 +24,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
+- **PRoot `asanagi serve` abort**: the PRoot launcher now changes to a real,
+  non-symlinked home directory before `serve`. Running from a bind-mounted
+  `storage/shared/Documents` path could produce an empty path component and
+  crash the CLI with `compare_paths2(...): assertion "length1 > 0" failed`.
+- **PRoot group warnings**: added `scripts/fix-proot-groups.sh` to register the
+  host's supplementary GIDs (e.g. 1077, 99909997) in the Ubuntu rootfs
+  `/etc/group`, removing `groups: cannot find name for group ID ...` on login.
 - **Fresh-install musl runtime**: the installer now downloads the Alpine
   `musl`/`libstdc++`/`libgcc` packages, installs `libc.musl-aarch64.so.1`, and
   runs `patchelf --set-interpreter/--set-rpath` on the CLI. Previously a fresh

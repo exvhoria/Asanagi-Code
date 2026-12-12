@@ -215,6 +215,74 @@ if [ "$MODE" = "termux" ]; then
         dl "$REPO/asanagi-launcher"            "$BIN_DIR/opencode"
         chmod +x "$BIN_DIR/opencode" "$BIN_DIR/opencode-proxy" "$GW/watchdog.sh" "$GW/watchdog2.sh"
         ln -sfn "$BIN_DIR/opencode" "$SYS_BIN/asanagi"
+        # Stabilize the WARP egress pool: on a 429 storm the original watchdog
+        # wiped state files and restarted the gateway, which minted a fresh
+        # pool of WARP exits and burned their daily quota even faster. Replace
+        # the restart branch with a logged, rate-limited warning so the pool
+        # stays stable and recovery happens when the Cloudflare IPs reset.
+        if ! grep -q 'LAST_STORM_WARN' "$GW/watchdog.sh"; then
+            python3 - "$GW/watchdog.sh" <<'PY'
+import re
+from pathlib import Path
+
+path = Path(__import__("sys").argv[1])
+src = path.read_text(encoding="utf-8")
+
+if "LAST_STORM_WARN=0" not in src:
+    src = src.replace("FAILS=0\n", "FAILS=0\nLAST_STORM_WARN=0\n", 1)
+
+path.write_text(src, encoding="utf-8")
+PY
+            python3 - "$GW/watchdog.sh" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+src = path.read_text(encoding="utf-8")
+
+old = """        S=$(storm)
+        if [ "${S:-0}" -ge 6 ]; then
+            say "429 STORM terdeteksi ($S/20) -> clean state + restart"
+            kill_gw
+            clean_state
+            start_gw
+        fi
+"""
+new = """        S=$(storm)
+        NOW=$(date +%s)
+        if [ "${S:-0}" -ge 6 ] && [ $((NOW - LAST_STORM_WARN)) -ge 600 ]; then
+            # Restart gateway + clean state justru membuat WARP pool baru dan
+            # membakar kuota harian exit-nya lebih cepat. Biarkan pool stabil;
+            # pemulihan terjadi otomatis saat IP WARP reset (per UTC-day).
+            say "429 STORM terdeteksi ($S/20) -> WARP pool cooling; tidak restart agar IP tetap stabil"
+            LAST_STORM_WARN=$NOW
+        fi
+"""
+if old not in src:
+    raise SystemExit("watchdog storm block not found; aborting patch")
+src = src.replace(old, new, 1)
+
+# remove the now-unused clean_state function
+clean = """clean_state() {
+    cd "$GW" || return
+    rm -f config.json.*.json config.json.models.* config.json.rotation.json server_key_metadata* 2>/dev/null
+    say "state files dibersihkan"
+}
+
+"""
+src = src.replace(clean, "", 1)
+
+# update header comment
+src = src.replace(
+    "# - 429 storm (>=6 dari 20 request terakhir) -> bersihkan state + restart",
+    "# - 429 storm (>=6 dari 20 request terakhir) -> warning saja, pool WARP stabil",
+    1,
+)
+
+path.write_text(src, encoding="utf-8")
+print("patched watchdog.sh storm handler")
+PY
+        fi
     }
     run_spin "gateway tools + launcher" fetch_tools || die "Could not install the gateway tools."
     ok "launcher (asanagi)"
@@ -364,6 +432,11 @@ c = json.load(open(sys.argv[1]))
 c['listen'] = '127.0.0.1:8123'
 c['server_keys'] = ['local-test-key']
 c.setdefault('webui', {})['listen'] = '127.0.0.1:8124'
+# The bundled WARP exits are shared and rapidly hit the free-tier 429 limit;
+# direct egress serves free models reliably, so keep WARP off by default.
+# The WARP egress pool is what makes the free tier effectively unlimited
+# (per-exit daily buckets); keep it enabled unless a user opts out.
+c.setdefault('warp', {})['enabled'] = True
 json.dump(c, open(sys.argv[2], 'w'), indent=2)
 PY
     }
@@ -403,14 +476,45 @@ ok "OpenCode CLI $CLI_VER"
 
 # ── 8. PRoot launcher (never replaces the original opencode) ──
 if [ "$MODE" = "proot" ]; then
+    THOME="${TERMUX_HOME:-/data/data/com.termux/files/home}"
     for name in asanagi opencode-asanagi; do
         cat > "$BIN_DIR/$name" << EOF
 #!/usr/bin/env bash
-exec "$BIN" "\$@"
+# Asanagi Code — PRoot launcher (auto-starts the Termux gateway).
+set -u
+BIN="$BIN"
+THOME="$THOME"
+GW="\$THOME/.opencode-proxy"
+MGR="\$THOME/.local/bin/opencode-proxy"
+start_supervisor() {
+    [ -x "\$1" ] || return 0
+    pgrep -f "\$2" >/dev/null 2>&1 && return 0
+    nohup "\$1" </dev/null >/dev/null 2>&1 &
+}
+case "\${1:-}" in
+    --version|-v|--help|-h) exec "\$BIN" "\$@" ;;
+esac
+if [ -x "\$MGR" ]; then
+    if ! curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 http://127.0.0.1:8123/healthz 2>/dev/null | grep -q '"ready":true'; then
+        printf '[*] Gateway Asanagi belum aktif, menyalakan...\n' >&2
+        if ! ASANAGI_GATEWAY_WAIT="\${ASANAGI_GATEWAY_WAIT:-90}" "\$MGR" start >&2; then
+            printf '[!] Gateway gagal dinyalakan. Cek: %s/proxy.log\n' "\$GW" >&2
+        fi
+    fi
+    start_supervisor "\$GW/watchdog.sh" '\.opencode-proxy/watchdog\.sh'
+    start_supervisor "\$GW/watchdog2.sh" '\.opencode-proxy/watchdog2\.sh'
+fi
+# PRoot + bind-mounted Documents can yield an empty path component; Bun's
+# server path comparison then aborts with compare_paths2("length1 > 0").
+# A real, non-symlinked cwd keeps `asanagi serve` usable inside PRoot.
+if [ "\${1:-}" = "serve" ]; then
+    cd "\${HOME:-/root}" 2>/dev/null || true
+fi
+exec "\$BIN" "\$@"
 EOF
         chmod +x "$BIN_DIR/$name"
     done
-    ok "launcher (asanagi, opencode-asanagi)"
+    ok "launcher (asanagi, opencode-asanagi, auto-gateway)"
 fi
 
 # ── 9. start watchdog + gateway (Termux only) ─────────────────

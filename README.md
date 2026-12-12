@@ -33,6 +33,19 @@ bash "/storage/emulated/0/Asanagi Code/install.sh"
 
 The launcher is installed as **`asanagi`** (and `opencode-asanagi`). The gateway on `127.0.0.1:8123` must already be running in Termux (`opencode-proxy start`). For the full installation, use native Termux.
 
+`asanagi serve` is supported in PRoot: the launcher changes to a real home directory first, because a bind-mounted `storage/shared/Documents` path can abort the CLI with a `compare_paths2` assertion. To remove Android group-ID warnings on login, run `bash scripts/fix-proot-groups.sh` in Termux and restart the PRoot session.
+
+### Claude Code via local gateway
+
+Connect the locally installed Claude Code CLI to the running Asanagi gateway:
+
+```bash
+bash scripts/connect-claude-code.sh
+claude -p 'Reply with only: OK'
+```
+
+The script merges the gateway key into `${CLAUDE_CONFIG_DIR:-/root/.claude}/settings.json`, sets onboarding in `~/.claude.json`, preserves existing hooks/statusLine/theme, and backs up both files before writing. It never prints the key and is safe to re-run; `--check` verifies gateway health and current settings without changing anything.
+
 ---
 
 ## Security & VirusTotal
