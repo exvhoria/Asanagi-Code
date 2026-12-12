@@ -24,6 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
+- **`asanagi` preflight self-repair**: every invocation now brings up the
+  watchdogs, `supervisor-keeper.sh` and `dns-healer.sh` first, then checks
+  `/healthz`. If the gateway is down/degraded it runs `repair-gateway.sh`
+  automatically (with the manager as fallback) and waits until ready — no
+  manual `.sh` running needed. In PRoot mode it also applies the group-ID fix.
 - **Installer no longer downgrades the gateway engine**: the `engine-v2` asset is
   now upstream `opencode2api` **v1.5.2** (static arm64). Older v1.4.x builds
   reject the tuned config (`unknown field "proxy_fallback"`) and reintroduce the

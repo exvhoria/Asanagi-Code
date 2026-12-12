@@ -144,24 +144,53 @@ ensure_netproxy() {
     fi
 }
 
+gw_ready() {
+    curl -fsS --max-time 4 "$GATEWAY_URL/healthz" 2>/dev/null |
+        jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
+}
 ensure_gateway() {
     # A wake lock prevents CPU sleep, not Android's process killer.
     command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock >/dev/null 2>&1 || true
     if [ ! -x "$PROXY_CLI" ]; then
         echo -e "${RED}[-] Gateway manager missing: $PROXY_CLI${NC}"; exit 1
     fi
-    if ! "$PROXY_CLI" start; then
-        echo -e "${RED}[-] Gateway startup failed. Check: $PROXY_CLI logs${NC}"
-        exit 1
-    fi
-    # Start supervisors only after the manager has finished initial startup.
     local gw="$THOME/.opencode-proxy"
-    if [ -x "$gw/watchdog.sh" ] && ! pgrep -f '\.opencode-proxy/watchdog\.sh' >/dev/null 2>&1; then
-        nohup "$gw/watchdog.sh" </dev/null >/dev/null 2>&1 &
+
+    # PRoot mode: register Android supplementary GIDs once so login is clean.
+    if [ -n "${PROOT_MODE:-}" ]; then
+        for d in "${REPO_CANDIDATES[@]}"; do
+            [ -f "$d/scripts/fix-proot-groups.sh" ] || continue
+            bash "$d/scripts/fix-proot-groups.sh" >/dev/null 2>&1 || true
+            break
+        done
     fi
-    if [ -x "$gw/watchdog2.sh" ] && ! pgrep -f '\.opencode-proxy/watchdog2\.sh' >/dev/null 2>&1; then
-        nohup "$gw/watchdog2.sh" </dev/null >/dev/null 2>&1 &
+
+    # Bring self-healing helpers up BEFORE probing: a dead gateway gets repaired
+    # automatically and the DNS healer prevents stale [::1]:53 resolver state.
+    for helper in watchdog.sh watchdog2.sh supervisor-keeper.sh dns-healer.sh; do
+        [ -x "$gw/$helper" ] || continue
+        case "$helper" in
+            watchdog.sh)  pat='\.opencode-proxy/watchdog\.sh' ;;
+            watchdog2.sh) pat='\.opencode-proxy/watchdog2\.sh' ;;
+            *)            pat="${helper//./\\.}" ;;
+        esac
+        pgrep -f "$pat" >/dev/null 2>&1 || nohup "$gw/$helper" </dev/null >/dev/null 2>&1 &
+    done
+
+    if gw_ready; then return 0; fi
+
+    echo -e "${YELLOW}[*] Gateway degraded/down — running clean repair...${NC}"
+    if [ -x "$gw/repair-gateway.sh" ]; then
+        bash "$gw/repair-gateway.sh" >/dev/null 2>&1 || "$PROXY_CLI" start >/dev/null 2>&1 || true
+    else
+        "$PROXY_CLI" start >/dev/null 2>&1 || true
     fi
+    for _ in $(seq 1 30); do
+        if gw_ready; then echo -e "${GREEN}[+] Gateway ready${NC}"; return 0; fi
+        sleep 2
+    done
+    echo -e "${RED}[-] Gateway still unavailable. Check: $gw/proxy.log${NC}"
+    exit 1
 }
 
 ensure_bridge() {
