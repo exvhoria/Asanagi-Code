@@ -24,10 +24,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
-- **PRoot `asanagi serve` abort**: the PRoot launcher now changes to a real,
-  non-symlinked home directory before `serve`. Running from a bind-mounted
-  `storage/shared/Documents` path could produce an empty path component and
-  crash the CLI with `compare_paths2(...): assertion "length1 > 0" failed`.
+- **Installer no longer downgrades the gateway engine**: the `engine-v2` asset is
+  now upstream `opencode2api` **v1.5.2** (static arm64). Older v1.4.x builds
+  reject the tuned config (`unknown field "proxy_fallback"`) and reintroduce the
+  stale `[::1]:53` DNS state. Existing tuned configs are merged instead of
+  replaced, so reinstalling keeps `proxy_fallback`, retry/stream-resume and
+  local keys.
+- **Installer smoke test with Termux `LD_PRELOAD`**: the musl CLI smoke test now
+  runs with `LD_PRELOAD`/`LD_AUDIT` cleared (the launcher already does this), so
+  `libtermux-exec-ld-preload.so` no longer causes `__errno`/`__strlen_chk`
+  relocation failures during install.
+- **Gateway DNS churn**: added `gateway/dns-healer.sh`, installed and started in
+  native Termux mode. When a watchdog/manager restart leaves the engine with a
+  stale `[::1]:53` resolver (`no_healthy_proxies`), the healer applies the proven
+  `repair-gateway.sh` clean restart automatically — no manual repair needed.
+- **PRoot `asanagi serve` mitigation (not a full fix)**: the PRoot launcher
+  changes to a real home directory before `serve`. The abort itself comes from
+  PRoot 5.1.107.101's path canonicalizer (`compare_paths2`, `path.c:598`), not
+  from Asanagi/OpenCode — native Termux mode is the real fix. PRoot remains an
+  optional, best-effort alternative mode.
 - **PRoot group warnings**: PRoot installs now register the host's supplementary
   GIDs (e.g. 1077, 99909997) in the Ubuntu rootfs `/etc/group` automatically;
   `scripts/fix-proot-groups.sh` does the same for existing installs. No manual

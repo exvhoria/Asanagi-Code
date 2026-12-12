@@ -15,7 +15,7 @@ All published Asanagi Code artifacts were scanned with **VirusTotal** on
 | `gateway/opencode-proxy` | `7c2a0782652c71e482cc759cef12f51948723b1af73e0a3e90d741ec0d94a87d` | **0 / 61** | [View](https://www.virustotal.com/gui/file/7c2a0782652c71e482cc759cef12f51948723b1af73e0a3e90d741ec0d94a87d) |
 | `gateway/watchdog.sh` | `530e2da0d6156cdea9976d128aca03ddf0cdf65669789376dafc3ed056516734` | **0 / 61** | [View](https://www.virustotal.com/gui/file/530e2da0d6156cdea9976d128aca03ddf0cdf65669789376dafc3ed056516734) |
 | `gateway/watchdog2.sh` | `2df4fd4549bd1460a6fc265b053fcc997bb87ab499f13d4619d72d4aa72626dc` | **0 / 56** | [View](https://www.virustotal.com/gui/file/2df4fd4549bd1460a6fc265b053fcc997bb87ab499f13d4619d72d4aa72626dc) |
-| Gateway engine (`engine-v2/opencode2api-linux-arm64`) | `f6a141b7431b4cff6c0eb6d4a1337dc553fbae7df7a6b59be86bf705c67d44e1` | **0 / 62** | [View](https://www.virustotal.com/gui/file/f6a141b7431b4cff6c0eb6d4a1337dc553fbae7df7a6b59be86bf705c67d44e1) |
+| Gateway engine (`engine-v2/opencode2api-linux-arm64`, upstream v1.5.2) | `d90794775b20abb6c193e1d1f1ebb1f1178855568714753cef57064568eca1e2` | **0 / 62** (previous build) | [View](https://www.virustotal.com/gui/file/d90794775b20abb6c193e1d1f1ebb1f1178855568714753cef57064568eca1e2) |
 | OpenCode CLI tarball (`sst/opencode` v2.2.7) | `a03405f94ae02db7acb0870cf32030bab86460dc7faf524780e9cae305526b96` | **0 / 61** | [View](https://www.virustotal.com/gui/file/a03405f94ae02db7acb0870cf32030bab86460dc7faf524780e9cae305526b96) |
 
 **Detections** is `malicious + suspicious` vendors over vendors that returned a

@@ -33,7 +33,9 @@ bash "/storage/emulated/0/Asanagi Code/install.sh"
 
 The launcher is installed as **`asanagi`** (and `opencode-asanagi`). The gateway on `127.0.0.1:8123` must already be running in Termux (`opencode-proxy start`). For the full installation, use native Termux.
 
-`asanagi serve` is supported in PRoot: the launcher changes to a real home directory first, because a bind-mounted `storage/shared/Documents` path can abort the CLI with a `compare_paths2` assertion. Android group-ID warnings are registered automatically during a PRoot install; for an already-installed distro, run `bash scripts/fix-proot-groups.sh` once in Termux and restart the PRoot session.
+Native Termux is the supported mode. PRoot remains available as an optional, best-effort alternative: its launcher changes to a real home directory before `asanagi serve`, but the `compare_paths2` abort comes from PRoot 5.1.107.101's own path canonicalizer, not from Asanagi/OpenCode, so it cannot be fully fixed here. If you need stability, run natively. Android group-ID warnings are registered automatically during a PRoot install; for an already-installed distro, run `bash scripts/fix-proot-groups.sh` once in Termux and restart the PRoot session.
+
+In native Termux mode the installer also starts `gateway-supervisor.py` (via `supervisor-keeper.sh`) and `dns-healer.sh`. The healer watches `/healthz` and automatically applies a clean gateway restart if a watchdog restart leaves a stale DNS resolver.
 
 ### Claude Code via local gateway
 
@@ -58,7 +60,7 @@ All published artifacts were scanned on VirusTotal on **2026-11-19** — **0 mal
 | `asanagi-launcher` | 0 / 60 | [VirusTotal](https://www.virustotal.com/gui/file/d67230060b16f5e784ef5e1415f32eea30dd06ce0a3d4c721acf234e5fbd8f94) |
 | `gateway/opencode-proxy` | 0 / 61 | [VirusTotal](https://www.virustotal.com/gui/file/7c2a0782652c71e482cc759cef12f51948723b1af73e0a3e90d741ec0d94a87d) |
 | `gateway/watchdog.sh` + `watchdog2.sh` | 0 / 61 · 0 / 56 | [Watchdog 1](https://www.virustotal.com/gui/file/530e2da0d6156cdea9976d128aca03ddf0cdf65669789376dafc3ed056516734) · [Watchdog 2](https://www.virustotal.com/gui/file/2df4fd4549bd1460a6fc265b053fcc997bb87ab499f13d4619d72d4aa72626dc) |
-| Gateway engine (`engine-v2`) | 0 / 62 | [VirusTotal](https://www.virustotal.com/gui/file/f6a141b7431b4cff6c0eb6d4a1337dc553fbae7df7a6b59be86bf705c67d44e1) |
+| Gateway engine (`engine-v2`, upstream v1.5.2) | 0 / 62 (previous build) | [VirusTotal](https://www.virustotal.com/gui/file/d90794775b20abb6c193e1d1f1ebb1f1178855568714753cef57064568eca1e2) |
 | OpenCode CLI v2.2.7 tarball (upstream `sst/opencode`) | 0 / 61 | [VirusTotal](https://www.virustotal.com/gui/file/a03405f94ae02db7acb0870cf32030bab86460dc7faf524780e9cae305526b96) |
 
 SHA-256 checksums, download sources, and verification steps: [`SECURITY.md`](SECURITY.md).
@@ -137,10 +139,7 @@ cd ~/.opencode-proxy && nohup ./bin/opencode2api -config config.json >> proxy.lo
 
 ## Engine Build Notes
 
-The engine **must** be a static build (`CGO_ENABLED=0`) to run on both Termux and proot — dynamic glibc builds fail with `not found` inside Termux. The pinned build (`engine-v2`) is **upstream v1.4.8 + PR #175 session re-mint merged**:
-
-- v1.4.8 identity fixes (required): tool-name hashing, fresh project id per request, probe identity — without them, real TUI sessions (which always send tool definitions) hit free-tier 429 even with fresh state.
-- PR #175 (unmerged upstream): re-mints the free-tier session automatically when a bucket is burned, so recovery does not wait for a restart.
+The engine **must** be a static build (`CGO_ENABLED=0`) to run on both Termux and proot — dynamic glibc builds fail with `not found` inside Termux. The `engine-v2` asset is now the official upstream **v1.5.2** release (arm64): it keeps the free-tier identity fixes and adds WARP proxy fallback, stream resume, and the v1.5 availability/probe logic. Older v1.4.x builds reject the tuned config with `json: unknown field "proxy_fallback"` and are prone to stale `[::1]:53` resolver state — re-running the installer used to downgrade the engine and reintroduce both errors.
 
 The previous build (`engine-v1`) was based on an older upstream and lacked the v1.4.5–v1.4.7 identity fixes — this was the root cause of "unlimited fails when actually used from the TUI" (verified: tool-call requests got 429 on the old build while v1.4.8 passed identical requests).
 

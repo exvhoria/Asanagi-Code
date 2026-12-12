@@ -212,8 +212,14 @@ if [ "$MODE" = "termux" ]; then
         dl "$REPO/gateway/watchdog.sh"         "$GW/watchdog.sh"
         dl "$REPO/gateway/watchdog2.sh"        "$GW/watchdog2.sh"
         dl "$REPO/gateway/config.example.json" "$GW/config.example.json"
+        dl "$REPO/gateway/gateway-supervisor.py" "$GW/gateway-supervisor.py"
+        dl "$REPO/gateway/supervisor-keeper.sh" "$GW/supervisor-keeper.sh"
+        dl "$REPO/gateway/repair-gateway.sh" "$GW/repair-gateway.sh"
+        dl "$REPO/gateway/dns-healer.sh" "$GW/dns-healer.sh"
+        [ -f "$GW/gateway-supervisor.warp-desired" ] || dl "$REPO/gateway/gateway-supervisor.warp-desired" "$GW/gateway-supervisor.warp-desired"
         dl "$REPO/asanagi-launcher"            "$BIN_DIR/opencode"
-        chmod +x "$BIN_DIR/opencode" "$BIN_DIR/opencode-proxy" "$GW/watchdog.sh" "$GW/watchdog2.sh"
+        chmod +x "$BIN_DIR/opencode" "$BIN_DIR/opencode-proxy" "$GW/watchdog.sh" "$GW/watchdog2.sh" \
+            "$GW/supervisor-keeper.sh" "$GW/repair-gateway.sh" "$GW/dns-healer.sh"
         ln -sfn "$BIN_DIR/opencode" "$SYS_BIN/asanagi"
         # Stabilize the WARP egress pool: on a 429 storm the original watchdog
         # wiped state files and restarted the gateway, which minted a fresh
@@ -428,16 +434,19 @@ if [ "$MODE" = "termux" ]; then
     write_gateway_config(){
         python3 - "$GW/config.example.json" "$GW/config.json" << 'PY'
 import json, sys
-c = json.load(open(sys.argv[1]))
+src, dst = sys.argv[1], sys.argv[2]
+# Merge into an existing live config; never clobber operator tuning
+# (proxy_fallback, retry/stream-resume, performance, local server_keys).
+try:
+    c = json.load(open(dst))
+except (OSError, ValueError):
+    c = json.load(open(src))
 c['listen'] = '127.0.0.1:8123'
-c['server_keys'] = ['local-test-key']
-c.setdefault('webui', {})['listen'] = '127.0.0.1:8124'
-# The bundled WARP exits are shared and rapidly hit the free-tier 429 limit;
-# direct egress serves free models reliably, so keep WARP off by default.
-# The WARP egress pool is what makes the free tier effectively unlimited
-# (per-exit daily buckets); keep it enabled unless a user opts out.
-c.setdefault('warp', {})['enabled'] = True
-json.dump(c, open(sys.argv[2], 'w'), indent=2)
+c.setdefault('server_keys', ['local-test-key'])
+c.setdefault('webui', {}).setdefault('listen', '127.0.0.1:8124')
+# WARP egress pool stays enabled unless the operator already opted out.
+c.setdefault('warp', {}).setdefault('enabled', True)
+json.dump(c, open(dst, 'w'), indent=2)
 PY
     }
     run_spin "gateway config" write_gateway_config || die "Could not write the gateway config."
@@ -470,7 +479,10 @@ patch_cli(){
     patchelf --set-rpath "$RUNTIME" "$BIN" >/dev/null 2>&1 || true
 }
 run_spin "patching CLI (musl)" patch_cli || die "patchelf failed."
-CLI_VER="$(env LD_LIBRARY_PATH="$RUNTIME" "$BIN" --version 2>&1)" \
+# Termux exports LD_PRELOAD=libtermux-exec-ld-preload.so; the musl loader
+# cannot relocate its bionic symbols (__errno, __strlen_chk, ...). Clear it
+# for the smoke test just like the launcher does at runtime.
+CLI_VER="$(env -u LD_PRELOAD -u LD_AUDIT LD_LIBRARY_PATH="$RUNTIME" "$BIN" --version 2>&1)" \
     || die "CLI smoke test failed: $CLI_VER"
 ok "OpenCode CLI $CLI_VER"
 
@@ -537,7 +549,9 @@ if [ "$MODE" = "termux" ]; then
     run_spin "starting gateway" "$BIN_DIR/opencode-proxy" start || die "Gateway startup failed — check $GW/proxy.log"
     nohup "$GW/watchdog.sh" </dev/null >/dev/null 2>&1 &
     nohup "$GW/watchdog2.sh" </dev/null >/dev/null 2>&1 &
-    ok "gateway + watchdog"
+    nohup "$GW/supervisor-keeper.sh" </dev/null >/dev/null 2>&1 &
+    nohup "$GW/dns-healer.sh" </dev/null >/dev/null 2>&1 &
+    ok "gateway + watchdog + supervisor + dns healer"
 else
     if curl -fsS --max-time 5 http://127.0.0.1:8123/healthz >/dev/null 2>&1; then
         ok "Termux gateway reachable"
