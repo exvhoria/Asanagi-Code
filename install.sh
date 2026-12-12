@@ -8,7 +8,8 @@ set -u
 RED='\033[31m'; GREEN='\033[32m'; YELLOW='\033[33m'; CYAN='\033[36m'; NC='\033[0m'
 BOLD='\033[1m'; DIM='\033[2m'
 REPO="https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main"
-ENGINE_URL="https://github.com/exvhoria/Asanagi-Code/releases/download/engine-v2/opencode2api-linux-arm64"
+ENGINE_URL="https://github.com/jasonxu114514/opencode2api/releases/download/v1.5.2/opencode2api_v1.5.2_linux_arm64.tar.gz"
+ENGINE_SHA256="3d6dba181c46c0deea319ef6f03a019a45fa7af544c58fec78397c48218bdbde"
 CLI_URL="https://github.com/sst/opencode/releases/download/v2.2.7/opencode-linux-arm64-musl.tar.gz"
 say(){ echo -e "$1"; }
 die(){ printf "\r  ${RED}✖${NC} %s\n" "$1" >&2; exit 1; }
@@ -198,9 +199,23 @@ run_spin "musl runtime" ensure_runtime || die "Could not install the musl runtim
 
 # ── 3. gateway engine (Termux only) ───────────────────────────
 if [ "$MODE" = "termux" ]; then
-    download_bar "$ENGINE_URL" "$GW/bin/opencode2api" "gateway engine" || die "Gateway engine download failed."
-    chmod 771 "$GW/bin/opencode2api"
-    ok "gateway engine"
+    # Pin the upstream v1.5.2 tarball directly. The old repository release
+    # asset was v1.4.x (rejects proxy_fallback) and CDN caching kept serving
+    # it even after replacement, so never depend on that URL again.
+    fetch_engine(){
+        dl "$ENGINE_URL" "$TMP/engine.tar.gz" || return 1
+        local got
+        got=$(sha256sum "$TMP/engine.tar.gz" | awk '{print $1}')
+        [ "$got" = "$ENGINE_SHA256" ] || { printf 'engine sha256 mismatch: %s\n' "$got" >&2; return 1; }
+        tar -xzf "$TMP/engine.tar.gz" -C "$TMP" || return 1
+        local bin
+        bin=$(find "$TMP" -path '*/opencode2api' -type f -perm -u+x | head -1)
+        [ -n "$bin" ] || return 1
+        cp "$bin" "$GW/bin/opencode2api" && chmod 771 "$GW/bin/opencode2api"
+        rm -rf "$TMP/engine.tar.gz" "$TMP/opencode2api_v1.5.2_linux_arm64"
+    }
+    run_spin "gateway engine v1.5.2" fetch_engine || die "Gateway engine download failed."
+    ok "gateway engine v1.5.2"
 else
     skip "gateway engine (using Termux :8123)"
 fi
@@ -444,8 +459,10 @@ except (OSError, ValueError):
 c['listen'] = '127.0.0.1:8123'
 c.setdefault('server_keys', ['local-test-key'])
 c.setdefault('webui', {}).setdefault('listen', '127.0.0.1:8124')
-# WARP egress pool stays enabled unless the operator already opted out.
-c.setdefault('warp', {}).setdefault('enabled', True)
+# Bootstrap in direct mode: WARP registration needs a working resolver and
+# fails closed on some Termux networks. gateway-supervisor.py re-enables WARP
+# automatically once the gateway is healthy and idle.
+c.setdefault('warp', {})['enabled'] = False
 json.dump(c, open(dst, 'w'), indent=2)
 PY
     }
