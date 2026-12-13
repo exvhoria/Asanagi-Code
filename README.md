@@ -37,6 +37,16 @@ Native Termux is the supported mode. PRoot remains available as an optional, bes
 
 In native Termux mode the installer also starts `gateway-supervisor.py` (via `supervisor-keeper.sh`) and `dns-healer.sh`. The healer watches `/healthz` and automatically applies a clean gateway restart if a watchdog restart leaves a stale DNS resolver.
 
+### Authoritative gateway launch
+
+Every start, stop and recovery path now uses `~/.opencode-proxy/gateway-launch.sh`.
+It checks that a readable `/etc/resolv.conf` (or the Termux resolver, made
+readable without changing its contents) exists before starting Go, so the pure
+Go resolver cannot fall back to `[::1]:53`. It starts one detached gateway
+(`setsid`), tracks the exact PID, checks port 8123 ownership, is idempotent, and
+never edits `config.json`. `repair-gateway.sh`, `watchdog.sh`, `opencode-proxy`,
+`start-native.sh`, `start-gateway-auto.sh` and `stop-native.sh` all delegate to it.
+
 Calling `asanagi` now runs a preflight for you: it starts any missing watchdog/keeper/healer, tests `/healthz`, applies `repair-gateway.sh` automatically when the gateway is down or degraded, and refreshes the provider's model list from the gateway's live catalog (`scripts/sync-models.sh`) so retired models are never offered. You should not need to run any repair script by hand. PRoot mode additionally applies the Android group-ID fix at launch.
 
 ### Claude Code via local gateway

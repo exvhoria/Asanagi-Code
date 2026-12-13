@@ -231,11 +231,17 @@ if [ "$MODE" = "termux" ]; then
         dl "$REPO/gateway/supervisor-keeper.sh" "$GW/supervisor-keeper.sh"
         dl "$REPO/gateway/repair-gateway.sh" "$GW/repair-gateway.sh"
         dl "$REPO/gateway/dns-healer.sh" "$GW/dns-healer.sh"
+        dl "$REPO/gateway/gateway-launch.sh" "$GW/gateway-launch.sh"
+        dl "$REPO/gateway/start-native.sh" "$GW/start-native.sh"
+        dl "$REPO/gateway/start-gateway-auto.sh" "$GW/start-gateway-auto.sh"
+        dl "$REPO/gateway/stop-native.sh" "$GW/stop-native.sh"
         [ -f "$GW/gateway-supervisor.warp-desired" ] || dl "$REPO/gateway/gateway-supervisor.warp-desired" "$GW/gateway-supervisor.warp-desired"
         dl "$REPO/scripts/sync-models.sh" "$LIBEXEC/sync-models.sh"
         dl "$REPO/asanagi-launcher"            "$BIN_DIR/opencode"
         chmod +x "$BIN_DIR/opencode" "$BIN_DIR/opencode-proxy" "$GW/watchdog.sh" "$GW/watchdog2.sh" \
-            "$GW/supervisor-keeper.sh" "$GW/repair-gateway.sh" "$GW/dns-healer.sh" "$LIBEXEC/sync-models.sh"
+            "$GW/supervisor-keeper.sh" "$GW/repair-gateway.sh" "$GW/dns-healer.sh" \
+        "$GW/gateway-launch.sh" "$GW/start-native.sh" "$GW/start-gateway-auto.sh" \
+        "$GW/stop-native.sh" "$LIBEXEC/sync-models.sh"
         ln -sfn "$BIN_DIR/opencode" "$SYS_BIN/asanagi"
         # Stabilize the WARP egress pool: on a 429 storm the original watchdog
         # wiped state files and restarted the gateway, which minted a fresh

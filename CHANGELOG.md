@@ -24,6 +24,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
+- **Permanent DNS/process-management fix**: added the authoritative
+  `gateway/gateway-launch.sh` (plus `start-native.sh`, `start-gateway-auto.sh`,
+  `stop-native.sh` wrappers). It verifies a readable resolver before launch
+  (private `~/.opencode-proxy/resolv.conf` fallback; never relies on `[::1]:53`),
+  detects gateway PIDs by exact cmdline (absolute *and* relative launches),
+  refuses to kill unknown port owners, starts fully detached with `setsid`,
+  closes inherited locks, verifies health, and is idempotent. `repair-gateway.sh`,
+  `watchdog.sh`, the manager and the launcher preflight all delegate to it.
+  `config.json` is never rewritten by startup/recovery.
 - **Helpers killed by Android**: `watchdog.sh` now re-spawns
   `supervisor-keeper.sh` and `dns-healer.sh` on every 30s tick, so self-repair
   no longer depends on a boot hook firing after reboot/app force-stop.

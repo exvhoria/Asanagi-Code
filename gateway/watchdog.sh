@@ -16,18 +16,17 @@ flock -n 8 || exit 0
 say() { echo "[$(date '+%m-%d %H:%M:%S')] $1" >> "$LOG"; }
 
 kill_gw() {
-    "$MANAGER" stop 8>&- >> "$LOG" 2>&1
+    bash "$GW/gateway-launch.sh" stop 8>&- >> "$LOG" 2>&1
 }
 
 start_gw() {
-    if "$MANAGER" start 8>&- >> "$LOG" 2>&1; then
+    if bash "$GW/gateway-launch.sh" start 8>&- >> "$LOG" 2>&1; then
         say "gateway recovered"
         return 0
     fi
-    say "WARNING: gateway startup failed; see proxy.log"
+    say "WARNING: gateway startup failed; see gateway-launch.log"
     return 1
 }
-
 storm() {
     grep 'request_routed' "$GW/proxy.log" 2>/dev/null | tail -20 | grep -c '"status":429'
 }

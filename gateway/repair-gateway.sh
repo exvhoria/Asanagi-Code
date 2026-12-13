@@ -31,24 +31,15 @@ WD_PIDS=$(ps -eo pid,args | grep -E '\.opencode-proxy/(watchdog|watchdog2|openco
 for p in $WD_PIDS; do kill -STOP "$p" 2>/dev/null && log "  STOP $p"; done
 sleep 1
 
-log "matikan proses gateway & child manager"
-TARGETS=$(ps -eo pid,args | grep -E "$BIN|opencode-proxy start" | grep -v grep | grep -v "^ *$$ " | awk '{print $1}')
-for p in $TARGETS; do kill -9 "$p" 2>/dev/null && log "  KILL $p"; done
-sleep 3
-ps -eo pid,args | grep "$BIN" | grep -v grep && log "  WARNING: masih ada proses gateway" || log "  bersih"
+log "matikan proses gateway (exact PIDs)"
+bash "$GW/gateway-launch.sh" stop || true
+sleep 2
+rm -f "$GW/manager.lock"
 
-rm -f "$GW/proxy.pid" "$GW/manager.lock"
-
-log "start gateway bersih"
-cd "$GW" || exit 1
-export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
-export SSL_CERT_DIR="$PREFIX/etc/ssl/certs"
-export GOMEMLIMIT="${GOMEMLIMIT:-160MiB}"
-setsid nohup "$BIN" -config "$CFG" >> "$GW/proxy.log" 2>&1 < /dev/null &
-NEWPID=$!
-echo "$NEWPID" > "$GW/proxy.pid"
+log "start gateway bersih (authoritative launcher)"
+bash "$GW/gateway-launch.sh" start || { log "launcher failed"; exit 1; }
+NEWPID=$(cat "$GW/proxy.pid" 2>/dev/null || echo "")
 log "  pid=$NEWPID"
-sleep 12
 
 log "lanjutkan supervisor"
 for p in $WD_PIDS; do kill -CONT "$p" 2>/dev/null && log "  CONT $p"; done
