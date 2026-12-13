@@ -42,6 +42,13 @@ say "=== watchdog start (pid $$) ==="
 date +%s > "$GW/watchdog.heartbeat"
 while true; do
     date +%s > "$GW/watchdog.heartbeat"
+    # Android can kill the supervisor/keeper/healer between checks. Keep them
+    # alive here so self-repair never depends on a boot hook that may not fire.
+    for helper in supervisor-keeper.sh dns-healer.sh; do
+        [ -x "$GW/$helper" ] || continue
+        pat="${helper//./\\.}"
+        pgrep -f "$pat" >/dev/null 2>&1 || setsid nohup "$GW/$helper" </dev/null >/dev/null 2>&1 &
+    done
     sleep 30 8>&-
     if curl --noproxy '*' -fsS --connect-timeout 2 --max-time 3 "$HEALTH" 2>/dev/null |
         jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then

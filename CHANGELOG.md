@@ -24,6 +24,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
+- **Helpers killed by Android**: `watchdog.sh` now re-spawns
+  `supervisor-keeper.sh` and `dns-healer.sh` on every 30s tick, so self-repair
+  no longer depends on a boot hook firing after reboot/app force-stop.
 - **Stale model list / "Penyedia menolak permintaan"**: added
   `scripts/sync-models.sh`. The launcher and installer now rebuild the
   `asanagi` provider model map from the gateway's live `/v1/models`, so retired
