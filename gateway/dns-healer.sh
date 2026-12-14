@@ -26,6 +26,14 @@ while true; do
             bash /data/data/com.termux/files/usr/libexec/asanagi/sync-models.sh >> "$LOG" 2>&1 \
                 && say "model list synced from live catalog" || say "model sync failed"
         fi
+        # A phone-level Cloudflare WARP VPN makes both gateway lanes exit from
+        # the same shared WARP pool, so every free-tier bucket burns together.
+        if [ $((cycle % 5)) -eq 0 ]; then
+            trace=$(curl -fsS --max-time 5 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+            if printf '%s' "$trace" | grep -q '^warp=on'; then
+                say "WARNING: system WARP VPN is ON - gateway exits share its quota; turn it off on the phone"
+            fi
+        fi
         # Re-assert resolver readability periodically without restarting a
         # healthy gateway (the launcher is idempotent).
         if ! grep -qE '^[[:space:]]*nameserver' /etc/resolv.conf 2>/dev/null \
