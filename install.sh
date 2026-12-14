@@ -366,26 +366,23 @@ write_config(){
         "nemotron-3.5-super-vl-free": {
           "name": "[Asanagi] Nemotron 3.5 Super VL"
         },
-        "flint-40b-free": {
-          "name": "[Asanagi] Flint 40B"
+        "flint-v1.1-free": {
+          "name": "[Asanagi] Flint v1.1"
         },
         "big-pickle": {
           "name": "[Asanagi] Big Pickle"
         },
-        "beam-free": {
-          "name": "[Asanagi] Beam"
-        },
         "iceman-free": {
           "name": "[Asanagi] Iceman"
         },
-        "inkling-2-small-free": {
-          "name": "[Asanagi] Inkling 2 Small"
-        },
-        "longcat-2.5-free": {
-          "name": "[Asanagi] LongCat 2.5"
-        },
         "mimo-v2.6-flash-free": {
           "name": "[Asanagi] MiMo v2.6 Flash"
+        },
+        "muse-ember-1.1-free": {
+          "name": "[Asanagi] Muse Ember 1.1"
+        },
+        "subq-savant-1.4-free": {
+          "name": "[Asanagi] SubQ Savant 1.4"
         },
         "hy4-flash-free": {
           "name": "[Asanagi] HY4 Flash",
@@ -445,11 +442,11 @@ while i < n:
         out.append(c)
         i += 1
 cfg = json.loads(''.join(out))
-assert len(cfg['providers']['asanagi']['models']) == 11
+assert len(cfg['providers']['asanagi']['models']) == 10
 PY
 }
 run_spin "provider config" write_config || die "Could not write a valid OpenCode config."
-ok "provider config (11 models)"
+ok "provider config (10 live models; refreshed at launch)"
 
 # ── 6. active gateway config (Termux only, port 8123) ─────────
 if [ "$MODE" = "termux" ]; then
@@ -596,7 +593,7 @@ fi
 
 printf "\n  ${GREEN}✦ Done${NC}  run: ${CYAN}asanagi${NC}\n"
 if [ "$MODE" = "termux" ]; then
-    printf "  ${DIM}gateway: http://127.0.0.1:8123 · 11 free models${NC}\n\n"
+    printf "  ${DIM}gateway: http://127.0.0.1:8123 · 10 free models (live-synced)${NC}\n\n"
 else
     printf "  ${DIM}gateway: Termux :8123 · native Termux without PRoot is recommended${NC}\n\n"
 fi

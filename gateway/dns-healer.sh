@@ -14,10 +14,25 @@ say() { printf '[healer %s] %s\n' "$(date '+%F %T %Z')" "$*" >> "$LOG"; }
 
 say "start (pid $$)"
 fail=0
+cycle=0
 while true; do
     H=$(curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null || true)
     if printf '%s' "$H" | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then
         fail=0
+        cycle=$((cycle + 1))
+        # Keep the CLI-facing model list aligned with the live gateway catalog
+        # even when the user never invokes the `asanagi` launcher.
+        if [ $((cycle % 10)) -eq 0 ] && [ -x /data/data/com.termux/files/usr/libexec/asanagi/sync-models.sh ]; then
+            bash /data/data/com.termux/files/usr/libexec/asanagi/sync-models.sh >> "$LOG" 2>&1 \
+                && say "model list synced from live catalog" || say "model sync failed"
+        fi
+        # Re-assert resolver readability periodically without restarting a
+        # healthy gateway (the launcher is idempotent).
+        if ! grep -qE '^[[:space:]]*nameserver' /etc/resolv.conf 2>/dev/null \
+           && ! grep -qE '^[[:space:]]*nameserver' /data/data/com.termux/files/usr/etc/resolv.conf 2>/dev/null; then
+            say "resolver unreadable -> re-asserting via launcher"
+            bash "$GW/gateway-launch.sh" start >> "$LOG" 2>&1 || true
+        fi
     else
         # An unreachable gateway (empty HTTP response) also counts as bad;
         # otherwise the healer would never repair a fully dead listener.

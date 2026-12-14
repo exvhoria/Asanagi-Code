@@ -24,6 +24,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
+- **Live model list and resolver kept fresh**: `dns-healer.sh` now syncs the
+  provider model map from the gateway's live catalog every 10 healthy cycles
+  (~10 min) and re-asserts resolver readability periodically. The launcher
+  also chmods both possible resolver files (contents untouched), so the Go pure
+  resolver cannot silently fall back to `[::1]:53`. The installer's static
+  starter config now lists the 10 currently routable models instead of the old
+  retired set (longcat/beam/inkling/flint-40b).
 - **PRoot `asanagi` no longer asks for manual repair**: the PRoot launcher now
   calls `gateway-launch.sh` (then `repair-gateway.sh`) automatically when the
   gateway is unhealthy, starts the helpers, and only then launches the CLI. The

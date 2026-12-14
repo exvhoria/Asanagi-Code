@@ -27,14 +27,17 @@ write_private_resolver() {
 usable() { [ -r "$1" ] && grep -qE '^[[:space:]]*nameserver[[:space:]]+' "$1" 2>/dev/null; }
 ensure_resolver() {
     write_private_resolver
+    local tres="$PREFIX/etc/resolv.conf" target
+    # Always make both possible resolver files readable. Termux owns its copy
+    # with mode 600; changing permissions (not contents) lets the app UID read it.
+    [ -f "$tres" ] && chmod a+r "$tres" 2>/dev/null || true
+    target=$(readlink -f /etc/resolv.conf 2>/dev/null || true)
+    [ -n "$target" ] && [ -f "$target" ] && chmod a+r "$target" 2>/dev/null || true
     if usable /etc/resolv.conf; then
         say "resolver: using readable /etc/resolv.conf"
         return 0
     fi
-    local tres="$PREFIX/etc/resolv.conf"
     if [ -f "$tres" ]; then
-        # Preserve content; only make it readable by the gateway UID.
-        chmod a+r "$tres" 2>/dev/null || true
         if usable "$tres"; then say "resolver: using readable $tres"; return 0; fi
     fi
     # Last resort: install the private resolver at the canonical path only when
