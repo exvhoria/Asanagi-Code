@@ -85,7 +85,7 @@ SHA-256 checksums, download sources, and verification steps: [`SECURITY.md`](SEC
 ┌──────────────┐     ┌─────────────────────┐     ┌──────────────────┐
 │  TUI/CLI     │────▶│  Gateway (:8123)    │────▶│  opencode.ai zen │
 │  (Asanagi)   │     │  opencode2api +     │     │  free tier       │
-└──────────────┘     │  WARP pool (ipv6) + │     └──────────────────┘
+└──────────────┘     │  WARP pool (ipv4) + │     └──────────────────┘
                      │  session re-mint    │
                      └─────────────────────┘
                      ┌─────────────────────┐
@@ -98,7 +98,7 @@ SHA-256 checksums, download sources, and verification steps: [`SECURITY.md`](SEC
 ### Why is it unlimited?
 The opencode.ai free tier meters usage **per session id + egress**. This gateway:
 1. **Re-mints the session** automatically on 429 (fresh quota bucket) — engine built from [opencode2api PR #175](https://github.com/jasonxu114514/opencode2api/pull/175).
-2. **Rotates WARP egress** (Cloudflare WARP ipv6, pool of 6 exits).
+2. **Rotates WARP egress** (Cloudflare WARP ipv4, pool of 6 exits (works even when the phone's WARP VPN app is on)).
 3. **Auto-heals accumulated state**: burned state files are wiped automatically by the watchdog.
 
 ## Repository Layout

@@ -32,7 +32,7 @@
   "warp": {
     "enabled": true,
     "pool_size": 6,
-    "stack": "ipv6"
+    "stack": "ipv4"
   },
   "proxies": [
     "direct"
