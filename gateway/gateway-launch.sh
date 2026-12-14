@@ -24,7 +24,14 @@ write_private_resolver() {
     printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 8.8.4.4\noptions timeout:2 attempts:3 no-aaaa\n' > "$RESOLV_PRIVATE"
     chmod 644 "$RESOLV_PRIVATE"
 }
-usable() { [ -r "$1" ] && grep -qE '^[[:space:]]*nameserver[[:space:]]+' "$1" 2>/dev/null; }
+usable() {
+    # Only a NON-loopback nameserver is usable. Android/Termux may expose
+    # "nameserver ::1" where nothing listens -- the exact [::1]:53 fallback
+    # that broke the Go pure resolver.
+    [ -r "$1" ] || return 1
+    grep -E '^[[:space:]]*nameserver[[:space:]]+' "$1" 2>/dev/null |
+        grep -qvE '[[:space:]]+(127\.0\.0\.1|::1|0\.0\.0\.0)([[:space:]]|$)'
+}
 ensure_resolver() {
     write_private_resolver
     local tres="$PREFIX/etc/resolv.conf" target
@@ -72,6 +79,7 @@ is_gw_pid() {
         if [ "$found" -eq 1 ]; then
             case "$arg" in
                 "$CFG"|config.json|./config.json) return 0 ;;
+                config.direct-*.json|./config.direct-*.json|*/config.direct-*.json) return 0 ;;
                 *) return 1 ;;
             esac
         fi
@@ -163,7 +171,7 @@ stop_gateway || true
 if start_once "$CFG"; then say "READY"; exit 0; fi
 
 # WARP-init failure fallback WITHOUT touching config.json: use a temp copy.
-TMP_CFG="$GW/config.direct-$$.json"
+TMP_CFG="$GW/config.direct-runtime.json"
 if python3 - "$CFG" "$TMP_CFG" <<'PY'
 import json, os, sys
 c = json.load(open(sys.argv[1]))
@@ -174,8 +182,11 @@ os.chmod(sys.argv[2], 0o600)
 PY
 then
     say "retrying with temporary direct-only config (config.json untouched)"
-    if start_once "$TMP_CFG"; then say "READY (direct fallback)"; exit 0; fi
+    if start_once "$TMP_CFG"; then
+        rm -f "$GW"/config.direct-[0-9]*.json 2>/dev/null || true
+        say "READY (direct fallback)"
+        exit 0
+    fi
 fi
-rm -f "$TMP_CFG"
 say "FAILED"
 exit 1

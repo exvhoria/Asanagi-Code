@@ -24,6 +24,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
+- **`all upstream attempts failed` / `[::1]:53` again**: the resolver check now
+  rejects loopback-only nameservers (`::1`, `127.0.0.1`) instead of treating them
+  as usable, so the launcher falls through to the readable Termux resolver or
+  the private gateway resolver. PID detection also recognises the temporary
+  `config.direct-*.json` fallback instances, so a stuck unhealthy process no
+  longer blocks restart; stale numbered fallback configs are cleaned up.
 - **Live model list and resolver kept fresh**: `dns-healer.sh` now syncs the
   provider model map from the gateway's live catalog every 10 healthy cycles
   (~10 min) and re-asserts resolver readability periodically. The launcher
