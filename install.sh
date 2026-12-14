@@ -542,17 +542,26 @@ start_supervisor() {
     nohup "\$1" </dev/null >/dev/null 2>&1 &
 }
 case "\${1:-}" in
-    --version|-v|--help|-h) exec "\$BIN" "\$@" ;;
+--version|-v|--help|-h) exec "\$BIN" "\$@" ;;
 esac
-if [ -x "\$MGR" ]; then
-    if ! curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 http://127.0.0.1:8123/healthz 2>/dev/null | grep -q '"ready":true'; then
-        printf '[*] Gateway Asanagi belum aktif, menyalakan...\n' >&2
-        if ! ASANAGI_GATEWAY_WAIT="\${ASANAGI_GATEWAY_WAIT:-90}" "\$MGR" start >&2; then
-            printf '[!] Gateway gagal dinyalakan. Cek: %s/proxy.log\n' "\$GW" >&2
-        fi
-    fi
-    start_supervisor "\$GW/watchdog.sh" '\.opencode-proxy/watchdog\.sh'
-    start_supervisor "\$GW/watchdog2.sh" '\.opencode-proxy/watchdog2\.sh'
+gw_healthy() {
+curl --noproxy '*' -fsS --connect-timeout 2 --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null |
+    jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
+}
+if ! gw_healthy; then
+printf '[*] Gateway Asanagi tidak sehat — memperbaiki otomatis...\n' >&2
+if [ -x "\$GW/gateway-launch.sh" ]; then
+    bash "\$GW/gateway-launch.sh" start >&2 ||
+        bash "\$GW/repair-gateway.sh" >&2 || true
+elif [ -x "\$MGR" ]; then
+    "\$MGR" start >&2 || true
+fi
+fi
+for helper in watchdog.sh watchdog2.sh supervisor-keeper.sh dns-healer.sh; do
+[ -x "\$GW/\$helper" ] || continue
+pat="\${helper//./\\.}"
+pgrep -f "\$pat" >/dev/null 2>&1 || setsid nohup "\$GW/\$helper" </dev/null >/dev/null 2>&1 &
+done
 fi
 # PRoot + bind-mounted Documents can yield an empty path component; Bun's
 # server path comparison then aborts with compare_paths2("length1 > 0").
