@@ -40,24 +40,27 @@ ensure_resolver() {
     [ -f "$tres" ] && chmod a+r "$tres" 2>/dev/null || true
     target=$(readlink -f /etc/resolv.conf 2>/dev/null || true)
     [ -n "$target" ] && [ -f "$target" ] && chmod a+r "$target" 2>/dev/null || true
-    if usable /etc/resolv.conf; then
-        say "resolver: using readable /etc/resolv.conf"
-        return 0
-    fi
-    if [ -f "$tres" ]; then
-        if usable "$tres"; then say "resolver: using readable $tres"; return 0; fi
-    fi
-    # Last resort: install the private resolver at the canonical path only when
-    # writable. System DNS content is never edited in place.
+
+    usable /etc/resolv.conf && { say "resolver: /etc/resolv.conf OK"; return 0; }
+
+    # Go reads /etc/resolv.conf and NOTHING else. A readable Termux copy is no
+    # help if /etc/resolv.conf only says "nameserver ::1". Install a good
+    # resolver at the canonical path, backing up the original once.
+    local good=""
+    usable "$tres" && good="$tres"
+    [ -z "$good" ] && good="$RESOLV_PRIVATE"
     if [ -w /etc/resolv.conf ] || [ -w /etc ]; then
-        cp "$RESOLV_PRIVATE" /etc/resolv.conf && chmod 644 /etc/resolv.conf \
-            && { say "resolver: installed private readable /etc/resolv.conf"; return 0; }
+        [ -e /etc/resolv.conf ] && [ ! -e /etc/resolv.conf.asanagi-bak ] \
+            && cp -a /etc/resolv.conf /etc/resolv.conf.asanagi-bak 2>/dev/null || true
+        cp "$good" /etc/resolv.conf && chmod 644 /etc/resolv.conf \
+            && { say "resolver: installed readable nameservers at /etc/resolv.conf"; return 0; }
+        ln -sfn "$good" /etc/resolv.conf 2>/dev/null \
+            && { say "resolver: /etc/resolv.conf -> $good"; return 0; }
     fi
-    if [ -w "$tres" ] || [ -w "$(dirname "$tres")" ]; then
-        cp "$RESOLV_PRIVATE" "$tres" && chmod 644 "$tres" \
-            && { say "resolver: installed private readable $tres"; return 0; }
-    fi
-    say "resolver: ERROR no readable nameserver config; refusing to launch"
+    # Termux-only namespace where /etc cannot be changed: at least leave the
+    # private resolver readable and warn; the Go resolver may still fail.
+    chmod a+r "$RESOLV_PRIVATE"
+    say "resolver: WARNING cannot write /etc/resolv.conf; Go may fall back to [::1]:53"
     return 1
 }
 
@@ -79,7 +82,7 @@ is_gw_pid() {
         if [ "$found" -eq 1 ]; then
             case "$arg" in
                 "$CFG"|config.json|./config.json) return 0 ;;
-                config.direct-*.json|./config.direct-*.json|*/config.direct-*.json) return 0 ;;
+                config.direct-*.json|./config.direct-*.json|*/config.direct-*.json|config.phone-warp.json|*/config.phone-warp.json) return 0 ;;
                 *) return 1 ;;
             esac
         fi
@@ -148,6 +151,28 @@ esac
 [ -r "$CFG" ] || { say "missing config $CFG"; exit 1; }
 ensure_resolver || exit 1
 
+# Phone-level Cloudflare WARP VPN: do NOT run our own WARP pool on top of it.
+# Both lanes share the same Cloudflare exit quota and burn every free bucket
+# together; WARP verification also times out inside the VPN. Keep config.json
+# untouched and use a stable runtime copy with WARP disabled.
+ACTIVE_CFG="$CFG"
+TRACE=$(curl -fsS --max-time 5 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+if printf '%s' "$TRACE" | grep -q '^warp=on'; then
+    date +%s > "$GW/system-warp.active"
+    ACTIVE_CFG="$GW/config.phone-warp.json"
+    python3 - "$CFG" "$ACTIVE_CFG" <<'PY'
+import json, os, sys
+c = json.load(open(sys.argv[1]))
+c.setdefault('warp', {})['enabled'] = False
+with open(sys.argv[2], 'w') as f:
+    json.dump(c, f, indent=2)
+os.chmod(sys.argv[2], 0o600)
+PY
+    say "system WARP VPN active -> gateway runs direct-only (config.json untouched)"
+else
+    rm -f "$GW/system-warp.active"
+fi
+
 if healthy; then
     n=$(gw_pids | wc -l)
     if [ "$n" -le 1 ]; then say "already healthy (single instance)"; exit 0; fi
@@ -168,7 +193,7 @@ if port_open; then
 fi
 stop_gateway || true
 
-if start_once "$CFG"; then say "READY"; exit 0; fi
+if start_once "$ACTIVE_CFG"; then say "READY"; exit 0; fi
 
 # WARP-init failure fallback WITHOUT touching config.json: use a temp copy.
 TMP_CFG="$GW/config.direct-runtime.json"

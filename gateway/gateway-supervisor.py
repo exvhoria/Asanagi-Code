@@ -15,6 +15,7 @@ from pathlib import Path
 GW = Path("/data/data/com.termux/files/home/.opencode-proxy")
 CONFIG = GW / "config.json"
 REPAIR = GW / "repair-gateway.sh"
+SYSTEM_WARP_MARKER = GW / "system-warp.active"
 PROXY_LOG = GW / "proxy.log"
 SUP_LOG = GW / "supervisor.log"
 STATE_FILE = GW / "supervisor-state.json"
@@ -319,6 +320,8 @@ def handle_health_failure(state, health, error, dry_run, warp_init_failed=False)
 
 
 def handle_direct_mode(state, events, want_warp, dry_run):
+    if SYSTEM_WARP_MARKER.exists():
+        return
     now = time.time()
     disabled_since = float(state.get("warp_disabled_since", 0))
     if disabled_since == 0:
@@ -356,6 +359,8 @@ def handle_direct_mode(state, events, want_warp, dry_run):
 
 
 def handle_warp_enabled(state, health, route_status, route_ts, last_ok, last_exhaust, want_warp, dry_run):
+    if SYSTEM_WARP_MARKER.exists():
+        return
     now = time.time()
     warp = health.get("warp") or {}
     if warp.get("status") != "ready":

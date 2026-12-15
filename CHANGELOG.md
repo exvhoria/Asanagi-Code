@@ -24,6 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   summary table.
 
 ### Fixed
+- **Phone WARP VPN coexistence**: when `https://1.1.1.1/cdn-cgi/trace` reports
+  `warp=on`, the launcher runs the gateway from a stable direct-only runtime
+  config (`config.phone-warp.json`), leaves `config.json` untouched, and marks
+  `system-warp.active`; the supervisor skips WARP re-enable while that marker
+  exists. This avoids double-WARP quota burn and init/restart loops.
 - **`all upstream attempts failed` / `[::1]:53` again**: the resolver check now
   rejects loopback-only nameservers (`::1`, `127.0.0.1`) instead of treating them
   as usable, so the launcher falls through to the readable Termux resolver or
