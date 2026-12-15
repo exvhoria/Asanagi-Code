@@ -115,6 +115,11 @@ def backup_config():
 
 
 def set_warp(enabled, reason, dry_run=False):
+    # Operator/config state is authoritative. A transient WARP init failure
+    # must not silently rewrite config.json and collapse the gateway to one
+    # quota bucket; the launcher handles WARP at process start.
+    log(f"WARP config write skipped ({reason}); config.json preserved")
+    return
     cfg = read_cfg()
     current = bool(cfg.get("warp", {}).get("enabled"))
     if current == enabled:
