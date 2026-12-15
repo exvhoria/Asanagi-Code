@@ -21,7 +21,7 @@ gw_healthy() {
 if ! gw_healthy; then
     printf '[*] Asanagi gateway tidak sehat — memperbaiki otomatis...\n' >&2
     if [ -x "$GW/gateway-launch.sh" ]; then
-        bash "$GW/gateway-launch.sh" start >&2 || bash "$GW/repair-gateway.sh" >&2 || true
+        bash "$GW/gateway-launch.sh" start 9>&- >&2 || bash "$GW/repair-gateway.sh" 9>&- >&2 || true
     elif [ -x "$GW/repair-gateway.sh" ]; then
         bash "$GW/repair-gateway.sh" >&2 || true
     fi

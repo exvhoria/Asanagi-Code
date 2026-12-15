@@ -68,13 +68,13 @@ gateway_ready() {
 
 LAUNCHER="$BASE_DIR/gateway-launch.sh"
 stop_proxy() {
-    bash "$LAUNCHER" stop
+    bash "$LAUNCHER" stop 9>&-
     printf '[+] Asanagi gateway stop requested; other services were not targeted.\n'
 }
 
 start_proxy() {
     [ -x "$LAUNCHER" ] || die "Missing authoritative launcher: $LAUNCHER"
-    bash "$LAUNCHER" start
+    bash "$LAUNCHER" start 9>&-
 }
 
 status_proxy() {

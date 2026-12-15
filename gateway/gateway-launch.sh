@@ -49,14 +49,16 @@ ensure_resolver() {
     local good=""
     usable "$tres" && good="$tres"
     [ -z "$good" ] && good="$RESOLV_PRIVATE"
-    if [ -w /etc/resolv.conf ] || [ -w /etc ]; then
-        [ -e /etc/resolv.conf ] && [ ! -e /etc/resolv.conf.asanagi-bak ] \
-            && cp -a /etc/resolv.conf /etc/resolv.conf.asanagi-bak 2>/dev/null || true
-        cp "$good" /etc/resolv.conf && chmod 644 /etc/resolv.conf \
-            && { say "resolver: installed readable nameservers at /etc/resolv.conf"; return 0; }
-        ln -sfn "$good" /etc/resolv.conf 2>/dev/null \
-            && { say "resolver: /etc/resolv.conf -> $good"; return 0; }
-    fi
+    # Do not trust -w: in proot/supervisor contexts it can lie. Try, then verify.
+    [ -e /etc/resolv.conf ] && [ ! -e /etc/resolv.conf.asanagi-bak ] \
+        && cp -a /etc/resolv.conf /etc/resolv.conf.asanagi-bak 2>/dev/null || true
+    cp "$good" /etc/resolv.conf 2>/dev/null && chmod 644 /etc/resolv.conf 2>/dev/null && usable /etc/resolv.conf \
+        && { say "resolver: installed readable nameservers at /etc/resolv.conf"; return 0; }
+    rm -f /etc/resolv.conf 2>/dev/null
+    cp "$good" /etc/resolv.conf 2>/dev/null && chmod 644 /etc/resolv.conf 2>/dev/null && usable /etc/resolv.conf \
+        && { say "resolver: replaced /etc/resolv.conf with readable nameservers"; return 0; }
+    ln -sfn "$good" /etc/resolv.conf 2>/dev/null && usable /etc/resolv.conf \
+        && { say "resolver: /etc/resolv.conf -> $good"; return 0; }
     # Termux-only namespace where /etc cannot be changed: at least leave the
     # private resolver readable and warn; the Go resolver may still fail.
     chmod a+r "$RESOLV_PRIVATE"

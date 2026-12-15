@@ -16,11 +16,11 @@ flock -n 8 || exit 0
 say() { echo "[$(date '+%m-%d %H:%M:%S')] $1" >> "$LOG"; }
 
 kill_gw() {
-    bash "$GW/gateway-launch.sh" stop 8>&- >> "$LOG" 2>&1
+    bash "$GW/gateway-launch.sh" stop 8>&- 9>&- >> "$LOG" 2>&1
 }
 
 start_gw() {
-    if bash "$GW/gateway-launch.sh" start 8>&- >> "$LOG" 2>&1; then
+    if bash "$GW/gateway-launch.sh" start 8>&- 9>&- >> "$LOG" 2>&1; then
         say "gateway recovered"
         return 0
     fi

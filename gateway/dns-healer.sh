@@ -52,7 +52,7 @@ while true; do
         say "bad health ${fail}/${limit}: ${issues:-unreachable}"
         if [ "$fail" -ge "$limit" ]; then
             say "applying repair-gateway.sh"
-            bash "$GW/repair-gateway.sh" >> "$LOG" 2>&1 \
+            bash "$GW/repair-gateway.sh" 9>&- >> "$LOG" 2>&1 \
                 && say "repair finished" || say "repair failed; retry next cycle"
             fail=0
             sleep 90

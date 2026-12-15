@@ -32,12 +32,12 @@ for p in $WD_PIDS; do kill -STOP "$p" 2>/dev/null && log "  STOP $p"; done
 sleep 1
 
 log "matikan proses gateway (exact PIDs)"
-bash "$GW/gateway-launch.sh" stop || true
+bash "$GW/gateway-launch.sh" stop 9>&- || true
 sleep 2
 rm -f "$GW/manager.lock"
 
 log "start gateway bersih (authoritative launcher)"
-bash "$GW/gateway-launch.sh" start || { log "launcher failed"; exit 1; }
+bash "$GW/gateway-launch.sh" start 9>&- || { log "launcher failed"; exit 1; }
 NEWPID=$(cat "$GW/proxy.pid" 2>/dev/null || echo "")
 log "  pid=$NEWPID"
 

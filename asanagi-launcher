@@ -189,7 +189,7 @@ ensure_gateway() {
 
     echo -e "${YELLOW}[*] Gateway degraded/down — running clean repair...${NC}"
     if [ -x "$gw/repair-gateway.sh" ]; then
-        bash "$gw/repair-gateway.sh" >/dev/null 2>&1 || "$PROXY_CLI" start >/dev/null 2>&1 || true
+        bash "$gw/repair-gateway.sh" 9>&- >/dev/null 2>&1 || "$PROXY_CLI" start 9>&- >/dev/null 2>&1 || true
     else
         "$PROXY_CLI" start >/dev/null 2>&1 || true
     fi
