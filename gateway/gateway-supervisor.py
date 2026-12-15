@@ -245,6 +245,11 @@ def watchdog_running():
 
 def repair(reason, dry_run=False, timeout=240):
     log(f"repair requested: {reason}")
+    # Do not stop/restart from here: a transient health failure used to trigger
+    # a repair loop that killed a healthy gateway. The authoritative launcher,
+    # dns-healer and watchdog own recovery.
+    log("repair disabled in supervisor; recovery is handled by gateway-launch.sh")
+    return False
     if dry_run:
         log("repair skipped (dry run)")
         return False
