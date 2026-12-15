@@ -59,7 +59,19 @@ for mid in ids:
     entry = old.get(mid, {})
     if not isinstance(entry, dict):
         entry = {}
-    entry.setdefault('name', '[Asanagi] ' + mid)
+    friendly = {
+        'deepseek-v4.1-flash-free': '[Asanagi] DeepSeek V4.1 Flash',
+        'nemotron-3.5-lightning-free': '[Asanagi] Nemotron 3.5 Lightning',
+        'nemotron-3.5-super-vl-free': '[Asanagi] Nemotron 3.5 Super VL',
+        'flint-v1.1-free': '[Asanagi] Flint v1.1',
+        'big-pickle': '[Asanagi] Big Pickle',
+        'iceman-free': '[Asanagi] Iceman',
+        'mimo-v2.6-flash-free': '[Asanagi] MiMo v2.6 Flash',
+        'muse-ember-1.1-free': '[Asanagi] Muse Ember 1.1',
+        'hy4-flash-free': '[Asanagi] HY4 Flash',
+        'subq-savant-1.4-free': '[Asanagi] SubQ Savant 1.4',
+    }
+    entry['name'] = friendly.get(mid, '[Asanagi] ' + mid)
     new[mid] = entry
 an['models'] = new
 tmp = path + '.tmp'
