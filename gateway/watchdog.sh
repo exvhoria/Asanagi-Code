@@ -46,7 +46,7 @@ while true; do
     for helper in supervisor-keeper.sh dns-healer.sh; do
         [ -x "$GW/$helper" ] || continue
         pat="${helper//./\\.}"
-        pgrep -f "$pat" >/dev/null 2>&1 || setsid nohup "$GW/$helper" </dev/null >/dev/null 2>&1 &
+        pgrep -f "$pat" >/dev/null 2>&1 || setsid nohup "$GW/$helper" 8>&- </dev/null >/dev/null 2>&1 &
     done
     sleep 30 8>&-
     if curl --noproxy '*' -fsS --connect-timeout 2 --max-time 3 "$HEALTH" 2>/dev/null |
