@@ -5,6 +5,13 @@
 set -u
 GW=/data/data/com.termux/files/home/.opencode-proxy
 BIN="$GW/bin/opencode2api"
+
+# Native Termux has no writable /etc/resolv.conf and no pinned /etc/hosts, so
+# Go's pure resolver falls back to [::1]:53. Re-exec inside the Ubuntu proot,
+# where both files are readable and pinned, before doing anything else.
+if [ ! -e /run/systemd/resolve/stub-resolv.conf ] && command -v proot-distro >/dev/null 2>&1; then
+    exec proot-distro login ubuntu -- bash "$0" "$@" 9>&-
+fi
 CFG="$GW/config.json"
 PID_FILE="$GW/proxy.pid"
 LOG_FILE="$GW/proxy.log"
