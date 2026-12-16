@@ -31,6 +31,13 @@ storm() {
     grep 'request_routed' "$GW/proxy.log" 2>/dev/null | tail -20 | grep -c '"status":429'
 }
 
+# 429 murni karena kuota upstream: semua exit/block sudah habis. Restart tidak
+# menambah kuota dan hanya membuat gateway down berulang-ulang.
+storm_is_quota() {
+    tail -n 120 "$GW/proxy.log" 2>/dev/null |
+        grep -Eq '"event":"(free_tier_daily_quota_exhausted|warp_429_exhausted)"|free tier exhausted'
+}
+
 clean_state() {
     cd "$GW" || return
     rm -f config.json.*.json config.json.models.* config.json.rotation.json server_key_metadata* 2>/dev/null
@@ -54,10 +61,9 @@ while true; do
         FAILS=0
         S=$(storm)
         if [ "${S:-0}" -ge 6 ]; then
-            say "429 STORM terdeteksi ($S/20) -> clean state + restart"
-            kill_gw
-            clean_state
-            start_gw
+            # healthz sudah OK: 429 di sini berarti kuota egress upstream habis.
+            # Restart tidak menambah kuota dan hanya membuat gateway down.
+            say "429 STORM ($S/20) -> kuota upstream habis; restart tidak membantu (healthz OK)"
         fi
     else
         FAILS=$((FAILS+1))

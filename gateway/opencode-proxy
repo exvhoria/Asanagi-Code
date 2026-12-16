@@ -106,7 +106,7 @@ case "${1:-}" in
     status) status_proxy ;;
     logs) tail -n 35 "$LOG_FILE" ;;
     test)
-        payload=$(jq -nc --arg m "${2:-glm-5.3-flash-free}" \
+        payload=$(jq -nc --arg m "${2:-deepseek-v4.1-flash-free}" \
             '{model:$m,messages:[{role:"user",content:"Say ok."}],max_tokens:100,stream:true}')
         curl --noproxy '*' -fsS -N --connect-timeout 3 --max-time 120 \
             -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \

@@ -9,6 +9,12 @@ CFG="$GW/config.json"
 PID_FILE="$GW/proxy.pid"
 LOG_FILE="$GW/proxy.log"
 API="http://127.0.0.1:8123"
+ENGINE_PORT=8125
+LISTEN_PORT=8123
+ENGINE_API="http://127.0.0.1:${ENGINE_PORT}"
+STRIP="$GW/egress-strip-proxy.py"
+STRIP_PID="$GW/strip-proxy.pid"
+STRIP_LOG="$GW/strip-proxy.log"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${TERMUX_HOME:-/data/data/com.termux/files/home}"
 LAUNCH_LOG="$GW/gateway-launch.log"
@@ -128,10 +134,64 @@ gw_pids() {
         is_gw_pid "$p" && printf '%s\n' "$p"
     done
 }
-port_open() { (exec 3<>/dev/tcp/127.0.0.1/8123) 2>/dev/null && { exec 3>&-; return 0; }; return 1; }
+port_open() { (exec 3<>/dev/tcp/127.0.0.1/"${ENGINE_PORT}") 2>/dev/null && { exec 3>&-; return 0; }; return 1; }
 healthy() {
     curl --noproxy '*' -fsS --max-time 4 "$API/healthz" 2>/dev/null |
         jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
+}
+engine_healthy() {
+    curl --noproxy '*' -fsS --max-time 4 "$ENGINE_API/healthz" 2>/dev/null |
+        jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
+}
+
+strip_running() {
+    local p q
+    p=$(cat "$STRIP_PID" 2>/dev/null || true)
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null &&
+       tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'egress-strip-proxy.py'; then
+        return 0
+    fi
+    for q in /proc/[0-9]*; do
+        q="${q#/proc/}"
+        [ "$q" = "$$" ] && continue
+        tr '\0' ' ' < "/proc/$q/cmdline" 2>/dev/null | grep -q 'egress-strip-proxy.py' && {
+            printf '%s\n' "$q" > "$STRIP_PID"
+            return 0
+        }
+    done
+    return 1
+}
+stop_proxy() {
+    local p q
+    p=$(cat "$STRIP_PID" 2>/dev/null || true)
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        say "stopping strip proxy pid=$p"
+        kill -TERM "$p" 2>/dev/null || true
+        for _ in $(seq 1 10); do kill -0 "$p" 2>/dev/null || break; sleep 0.3; done
+        kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null || true
+    fi
+    rm -f "$STRIP_PID"
+    for q in /proc/[0-9]*; do
+        q="${q#/proc/}"
+        [ "$q" = "$$" ] && continue
+        tr '\0' ' ' < "/proc/$q/cmdline" 2>/dev/null | grep -q 'egress-strip-proxy.py' &&
+            kill -TERM "$q" 2>/dev/null || true
+    done
+    return 0
+}
+start_proxy() {
+    strip_running && { say "strip proxy already running"; return 0; }
+    [ -f "$STRIP" ] || { say "strip proxy missing: $STRIP"; return 1; }
+    command -v python3 >/dev/null 2>&1 || { say "strip proxy: python3 not found"; return 1; }
+    setsid nohup python3 "$STRIP" "$LISTEN_PORT" "$ENGINE_PORT" </dev/null >> "$STRIP_LOG" 2>&1 &
+    printf '%s\n' "$!" > "$STRIP_PID"
+    say "started strip proxy pid=$! listen=$LISTEN_PORT engine=$ENGINE_PORT"
+    for _ in $(seq 1 20); do
+        (exec 3<>/dev/tcp/127.0.0.1/"$LISTEN_PORT") 2>/dev/null && { exec 3>&-; return 0; }
+        sleep 0.3
+    done
+    say "strip proxy failed to bind port $LISTEN_PORT"
+    return 1
 }
 
 stop_gateway() {
@@ -171,7 +231,7 @@ start_once() {
 
 # --- 3. main ----------------------------------------------------------------
 case "${1:-start}" in
-    stop) stop_gateway && say "stopped" || say "stop requested"; exit 0 ;;
+    stop) stop_gateway; stop_proxy; say "stopped"; exit 0 ;;
     status)
         healthy && { printf 'ready\n'; exit 0; }
         printf 'not-ready\n'; exit 1 ;;
@@ -218,11 +278,23 @@ if healthy; then
     exit 0
 fi
 
+# Engine alive behind a dead/hung strip proxy: just revive the proxy.
+if engine_healthy && { ! strip_running || ! healthy; }; then
+    say "engine healthy but strip proxy down; reviving proxy"
+    stop_proxy || true
+    if start_proxy && healthy; then
+        say "READY (strip proxy revived)"
+        exit 0
+    fi
+fi
+
 if port_open; then
-    say "port 8123 occupied by a non-ready process; refusing to kill unknown owner"
+    say "port ${ENGINE_PORT} occupied by a non-ready process; refusing to kill unknown owner"
     exit 1
 fi
 stop_gateway || true
+
+start_proxy || true
 
 keep_alive() {
     # In the proot child session: stay alive as the gateway's parent so

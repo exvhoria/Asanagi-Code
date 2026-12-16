@@ -16,7 +16,7 @@
     },
     "first_output_seconds": 30
   },
-  "listen": "127.0.0.1:8090",
+  "listen": "127.0.0.1:8125",
   "server_keys": [
     "test146"
   ],

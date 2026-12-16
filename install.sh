@@ -236,6 +236,7 @@ if [ "$MODE" = "termux" ]; then
         dl "$REPO/gateway/repair-gateway.sh" "$GW/repair-gateway.sh"
         dl "$REPO/gateway/dns-healer.sh" "$GW/dns-healer.sh"
         dl "$REPO/gateway/gateway-launch.sh" "$GW/gateway-launch.sh"
+    dl "$REPO/gateway/egress-strip-proxy.py" "$GW/egress-strip-proxy.py"
         dl "$REPO/gateway/start-native.sh" "$GW/start-native.sh"
         dl "$REPO/gateway/start-gateway-auto.sh" "$GW/start-gateway-auto.sh"
         dl "$REPO/gateway/stop-native.sh" "$GW/stop-native.sh"
@@ -465,7 +466,7 @@ try:
     c = json.load(open(dst))
 except (OSError, ValueError):
     c = json.load(open(src))
-c['listen'] = '127.0.0.1:8123'
+c['listen'] = '127.0.0.1:8125'
 c.setdefault('server_keys', ['local-test-key'])
 c.setdefault('webui', {}).setdefault('listen', '127.0.0.1:8124')
 # Bootstrap in direct mode: WARP registration needs a working resolver and
