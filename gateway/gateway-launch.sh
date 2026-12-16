@@ -5,6 +5,14 @@
 set -u
 GW=/data/data/com.termux/files/home/.opencode-proxy
 BIN="$GW/bin/opencode2api"
+CFG="$GW/config.json"
+PID_FILE="$GW/proxy.pid"
+LOG_FILE="$GW/proxy.log"
+API="http://127.0.0.1:8123"
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+HOME_DIR="${TERMUX_HOME:-/data/data/com.termux/files/home}"
+LAUNCH_LOG="$GW/gateway-launch.log"
+LOCK_FILE="$GW/gateway-launch.lock"
 
 # Native Termux has no readable /etc/resolv.conf, so Go's pure resolver falls
 # back to [::1]:53. Run the gateway inside the Ubuntu proot instead -- but keep
@@ -34,14 +42,6 @@ if [ "${ASANAGI_PROOT_CHILD:-0}" != "1" ] && [ ! -e /run/systemd/resolve/stub-re
         *) exit 0 ;;
     esac
 fi
-CFG="$GW/config.json"
-PID_FILE="$GW/proxy.pid"
-LOG_FILE="$GW/proxy.log"
-API="http://127.0.0.1:8123"
-PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
-HOME_DIR="${TERMUX_HOME:-/data/data/com.termux/files/home}"
-LAUNCH_LOG="$GW/gateway-launch.log"
-LOCK_FILE="$GW/gateway-launch.lock"
 
 exec 9>"$LOCK_FILE"
 flock -w 60 9 || { printf 'gateway-launch: another launch in progress\n' >&2; exit 1; }
