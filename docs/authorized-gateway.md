@@ -14,6 +14,10 @@ bash install.sh
 python3 "$HOME/.local/bin/asanagi-gateway.pyz" --self-test
 ```
 
+The banner shows the Asanagi gateway release and patch summary on every run,
+including reinstalls. This is not the upstream OpenCode version. To check an
+installed bundle, run `python3 "$HOME/.local/bin/asanagi-gateway.pyz" --version`.
+
 Same commands for an update, after updating the checkout with
 `git pull --ff-only` on the repair branch. Prefer reviewing the checkout to
 running a download piped into Bash. The installer builds a single staged zipapp,

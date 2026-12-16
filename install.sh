@@ -23,6 +23,9 @@ target="$dest/asanagi-gateway.pyz"
 [[ ! -e "$target" || -f "$target" ]] || die 'Installation target is not a regular file.'
 stage="$(mktemp "$dest/.asanagi-gateway.XXXXXXXX")"
 python3 -m zipapp "$src/gateway/authorized" -o "$stage" || die 'Bundle build failed; previous installation untouched.'
+version="$(python3 "$stage" --version)" || die 'Could not read bundle version; previous installation untouched.'
+patch_summary="$(python3 "$stage" --patch-summary)" || die 'Could not read bundle patch summary; previous installation untouched.'
+printf '  ✦ ASANAGI CODE installer v%s\n  ✔ Installing V%s\n  ✔ Patch for: %s\n' "$version" "$version" "$patch_summary"
 python3 "$stage" --self-test || die 'Gateway startup test failed; previous installation untouched.'
 if [[ -f "$target" ]] && cmp -s -- "$stage" "$target"; then
     printf 'Already installed: %s\n' "$target"

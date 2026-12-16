@@ -131,11 +131,19 @@ class TestInstaller(unittest.TestCase):
             dest = work / "bin"
             env = {**os.environ, "HOME": str(work), "ASANAGI_INSTALL_DIR": str(dest)}
             run = lambda path: subprocess.run(["bash", str(path)], env=env, capture_output=True, timeout=15)
-            self.assertEqual(run(ROOT / "install.sh").returncode, 0)
+            installed = run(ROOT / "install.sh")
+            self.assertEqual(installed.returncode, 0)
+            self.assertIn("ASANAGI CODE installer v0.2.0", installed.stdout.decode())
+            self.assertIn("Installing V0.2.0", installed.stdout.decode())
+            self.assertIn("Patch for:", installed.stdout.decode())
             binary = dest / "asanagi-gateway.pyz"
             first = binary.read_bytes()
             inode = binary.stat().st_ino
-            self.assertIn(b"Already installed", run(ROOT / "install.sh").stdout)
+            repeat = run(ROOT / "install.sh")
+            self.assertEqual(repeat.returncode, 0)
+            self.assertIn(b"Already installed", repeat.stdout)
+            self.assertIn(b"Installing V0.2.0", repeat.stdout)
+            self.assertEqual(subprocess.check_output(["python3", str(binary), "--version"]), b"0.2.0\n")
             self.assertEqual(binary.stat().st_ino, inode)
             shutil.copy(ROOT / "install.sh", work / "install.sh")
             changed = work / "gateway/authorized/__main__.py"

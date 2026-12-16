@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 ROUTES = {"/v1/models": "GET", "/v1/chat/completions": "POST"}
 MAX_BODY = 8 * 1024 * 1024
 MAX_UPSTREAMS = 3
+VERSION = "0.2.0"
+PATCH_SUMMARY = "Installer version and patch summary; authorized upstream fallback."
 
 
 def upstreams(spec, gateway_port):
@@ -189,6 +191,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("--patch-summary", action="version", version=PATCH_SUMMARY)
     parser.add_argument("--port", type=int, default=8123)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
