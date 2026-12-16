@@ -8,8 +8,8 @@
   "anonymous": true,
   "warp": {
     "enabled": true,
-    "pool_size": 6,
-    "stack": "ipv4",
+    "pool_size": 32,
+    "stack": "ipv6",
     "source_ipv6": ""
   },
   "proxies": [
@@ -22,7 +22,7 @@
     "anonymous": "https://opencode.ai/inference"
   },
   "retry": {
-    "max_attempts": 6,
+    "max_attempts": 12,
     "timeout_seconds": 180
   },
   "models": {
@@ -36,9 +36,10 @@
     "max_conns_per_host": 0,
     "idle_conn_timeout_seconds": 60,
     "connect_timeout_seconds": 10,
-    "failure_cooldown_seconds": 15,
+    "failure_cooldown_seconds": 10,
     "attempt_timeout_seconds": 0,
-    "first_event_timeout_seconds": 0
+    "first_event_timeout_seconds": 0,
+    "max_anonymous_exits": 32
   },
   "logging": {
     "level": "info",
