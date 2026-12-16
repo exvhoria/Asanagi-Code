@@ -38,7 +38,7 @@ curl http://<host>:8133/healthz
 curl http://<host>:8133/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer Lattice' \
-  -d '{"model":"glm-5.3-flash-free","messages":[{"role":"user","content":"say ok"}],"max_tokens":50}'
+  -d '{"model":"deepseek-v4.1-flash-free","messages":[{"role":"user","content":"say ok"}],"max_tokens":50}'
 ```
 
 ## Notes

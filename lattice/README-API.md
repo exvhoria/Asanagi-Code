@@ -32,7 +32,7 @@ chmod +x ~/lattice/api.sh ~/lattice/lattice-watchdog.sh ~/lattice/bin/opencode2a
 |---|---|
 | Base URL | `http://127.0.0.1:8133/v1` (local mode) |
 | Auth | `Authorization: Bearer <your-key>` |
-| Models | any `*-free` model, e.g. `glm-5.3-flash-free` |
+| Models | any `*-free` model, e.g. `deepseek-v4.1-flash-free` |
 
 ### Chat (non-streaming)
 
@@ -40,7 +40,7 @@ chmod +x ~/lattice/api.sh ~/lattice/lattice-watchdog.sh ~/lattice/bin/opencode2a
 curl http://127.0.0.1:8133/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer <your-key>' \
-  -d '{"model":"glm-5.3-flash-free","messages":[{"role":"user","content":"say ok"}],"max_tokens":50}'
+  -d '{"model":"deepseek-v4.1-flash-free","messages":[{"role":"user","content":"say ok"}],"max_tokens":50}'
 ```
 
 ### Streaming

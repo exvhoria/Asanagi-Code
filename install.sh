@@ -357,35 +357,17 @@ write_config(){
         "apiKey": "local-test-key"
       },
       "models": {
-        "deepseek-v4.1-flash-free": {
-          "name": "[Asanagi] DeepSeek V4.1 Flash"
-        },
-        "nemotron-3.5-lightning-free": {
-          "name": "[Asanagi] Nemotron 3.5 Lightning"
-        },
-        "nemotron-3.5-super-vl-free": {
-          "name": "[Asanagi] Nemotron 3.5 Super VL"
-        },
-        "flint-v1.1-free": {
-          "name": "[Asanagi] Flint v1.1"
-        },
         "big-pickle": {
           "name": "[Asanagi] Big Pickle"
         },
-        "iceman-free": {
-          "name": "[Asanagi] Iceman"
+        "deepseek-v4.1-flash-free": {
+          "name": "[Asanagi] DeepSeek V4.1 Flash 1214"
         },
-        "mimo-v2.6-flash-free": {
-          "name": "[Asanagi] MiMo v2.6 Flash"
-        },
-        "muse-ember-1.1-free": {
-          "name": "[Asanagi] Muse Ember 1.1"
-        },
-        "subq-savant-1.4-free": {
-          "name": "[Asanagi] SubQ Savant 1.4"
+        "flint-v1.1-free": {
+          "name": "[Asanagi] Flint 1.1"
         },
         "hy4-flash-free": {
-          "name": "[Asanagi] HY4 Flash",
+          "name": "[Asanagi] Hy4 Flash",
           // Pinned: the CLI 2.2.7 bundled catalog predates hy4, so canonical
           // alone would fall back to low/medium/high and a 200K context limit.
           "limit": { "context": 1048576, "output": 65536 },
@@ -393,6 +375,24 @@ write_config(){
             { "id": "none", "settings": { "reasoningEffort": "none" } },
             { "id": "high", "settings": { "reasoningEffort": "high" } }
           ]
+        },
+        "iceman-free": {
+          "name": "[Asanagi] Iceman"
+        },
+        "mimo-v2.6-flash-free": {
+          "name": "[Asanagi] MiMo V2.6 Flash"
+        },
+        "muse-ember-1.1-free": {
+          "name": "[Asanagi] Muse Ember 1.1"
+        },
+        "nemotron-3.5-lightning-free": {
+          "name": "[Asanagi] Nemotron 3.5 Lightning"
+        },
+        "nemotron-3.5-super-vl-free": {
+          "name": "[Asanagi] Nemotron 3.5 Super VL"
+        },
+        "subq-savant-1.4-free": {
+          "name": "[Asanagi] SubQ Savant 1.4"
         }
       }
     },

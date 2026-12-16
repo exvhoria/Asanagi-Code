@@ -110,7 +110,7 @@ The opencode.ai free tier meters usage **per session id + egress**. This gateway
 | `gateway/opencode-proxy` | Gateway CLI manager (start/stop/status/logs) |
 | `gateway/watchdog.sh` | 24/7 supervisor (auto-restart + 429-storm healing) |
 | `gateway/config.example.json` | Gateway config template |
-| `gateway/opencode.example.jsonc` | OpenCode provider config (11 free models) |
+| `gateway/opencode.example.jsonc` | OpenCode provider config (10 free models) |
 | `lattice/` | **Lattice** — standalone API service (same engine, separate install — for users without Asanagi Code) |
 | `discord-bot/` | Multipurpose Discord bot (NodeJS, 21+ commands, 223 passing tests) — built entirely by the AI through the gateway as a stress test |
 | `docs/STRESS-TEST-REPORT.md` | Full stress test + production hardening report |
@@ -118,7 +118,7 @@ The opencode.ai free tier meters usage **per session id + egress**. This gateway
 
 ## Validated Free Models
 
-`beam-free` · `big-pickle` · `deepseek-v4.1-flash-free` · `flint-40b-free` · `hy4-flash-free` · `iceman-free` · `inkling-2-small-free` · `longcat-2.5-free` · `mimo-v2.6-flash-free` · `nemotron-3.5-lightning-free` · `nemotron-3.5-super-vl-free` (11 free-tier models)
+`big-pickle` · `deepseek-v4.1-flash-free` · `flint-v1.1-free` · `hy4-flash-free` · `iceman-free` · `mimo-v2.6-flash-free` · `muse-ember-1.1-free` · `nemotron-3.5-lightning-free` · `nemotron-3.5-super-vl-free` · `subq-savant-1.4-free` (10 free-tier models)
 
 ### Reasoning effort (upstream parity)
 
@@ -129,11 +129,10 @@ model IDs. This is why DeepSeek exposes the full ladder — not just `high`:
 | Model | Variants |
 |---|---|
 | `deepseek-v4.1-flash-free` | `low` · `high` · `max` |
-| `beam-free`, `flint-40b-free` | `low` · `medium` · `high` · `xhigh` · `max` |
-| `inkling-2-small-free` | `none` · `minimal` · `low` · `medium` · `high` · `max` |
 | `nemotron-3.5-super-vl-free` | `none` · `minimal` · `low` · `medium` · `high` · `xhigh` |
 | `hy4-flash-free` | `none` · `high` |
-| `big-pickle`, `iceman-free`, `longcat-2.5-free`, `mimo-v2.6-flash-free`, `nemotron-3.5-lightning-free` | no variants |
+| `big-pickle`, `iceman-free`, `mimo-v2.6-flash-free`, `nemotron-3.5-lightning-free` | no variants |
+| `flint-v1.1-free`, `muse-ember-1.1-free`, `subq-savant-1.4-free` | inherit upstream metadata via `canonical: "opencode"` |
 
 Select one with `#variant`, for example:
 
