@@ -18,8 +18,15 @@ bash install.sh
 "$HOME/.local/bin/asanagi" serve
 ```
 
-Launcher meminta URL provider dan model yang aksesnya sah. Masukkan API key
-di terminal saat diminta; input disembunyikan dan tidak disimpan. Installer bersifat idempotent: install/update berulang aman, bundle yang tidak
+Launcher memakai ulang konfigurasi yang sudah ada: environment
+`ASANAGI_UPSTREAMS`/`ASANAGI_MODEL`, pengaturan Asanagi tersimpan
+(`~/.config/asanagi/config.json`, hanya non-secret), lalu provider/model dari
+config OpenCode existing (`~/.config/opencode/opencode.jsonc`). Profil legacy
+`asanagi` yang menunjuk gateway lokal lama `127.0.0.1:8123` dikenali dan
+dipertahankan apa adanya, tetapi bukan upstream: launcher meminta upstream
+sah **sekali**, menyimpan URL/model/nama env var key (bukan API key), dan
+serve berikutnya tidak meminta URL lagi. API key dimasukkan tersembunyi atau
+lewat environment variable dan tidak disimpan. Installer bersifat idempotent: install/update berulang aman, bundle yang tidak
 berubah tidak diganti, launcher PRoot lama dicadangkan, dan profil OpenCode
 serta kredensial yang ada tidak diubah.
 Lihat [panduan setup, upgrade, dan pengujian](docs/authorized-gateway.md).

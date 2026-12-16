@@ -107,8 +107,21 @@ else
     printf 'Installed: %s\n' "$target"
 fi
 printf 'Existing OpenCode profiles and credentials were not modified.\n'
+# Integration: detect (never rewrite) existing configuration so the launcher
+# can reuse it. The installer deliberately does not edit OpenCode config,
+# create duplicate providers, or replace user settings with defaults.
+config_home="${XDG_CONFIG_HOME:-${HOME:-}/.config}"
+for existing in "${OPENCODE_CONFIG:-}" "$config_home/opencode/opencode.jsonc" "$config_home/opencode/opencode.json"; do
+    if [[ -n "$existing" && -f "$existing" ]]; then
+        printf 'Existing OpenCode configuration detected: %s (preserved; launcher will reuse its provider/model)\n' "$existing"
+        break
+    fi
+done
+if [[ -f "$config_home/asanagi/config.json" ]]; then
+    printf 'Saved Asanagi settings detected: %s (preserved)\n' "$config_home/asanagi/config.json"
+fi
 if [[ ! -f "$launcher" ]] || ! cmp -s -- "$launcher_stage" "$launcher"; then
     python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$launcher_stage" "$launcher"
 fi
 printf 'Done. Run: "%s" serve\n' "$launcher"
-printf 'The launcher uses an existing OpenCode CLI and prompts for an authorized provider when needed.\n'
+printf 'The launcher reuses your existing OpenCode provider/model when configured and prompts once only if no authorized upstream is usable.\n'

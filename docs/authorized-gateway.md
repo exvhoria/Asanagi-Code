@@ -18,14 +18,50 @@ bash install.sh
 "$HOME/.local/bin/asanagi" serve
 ```
 
-This requires the existing official `opencode` executable on PATH. The launcher
-asks for the authorized provider base URL, its API key (hidden, not stored), and
-the model ID. It starts a private loopback gateway for that OpenCode process
+This requires the existing official `opencode` executable on PATH.
+
+### Existing-configuration discovery (v0.3.2)
+
+`asanagi serve`/`run` resolves its provider in this order and does not ask for
+a URL when a usable configuration already exists:
+
+1. `ASANAGI_UPSTREAMS` / `ASANAGI_MODEL` environment variables.
+2. Saved Asanagi settings at `~/.config/asanagi/config.json` (or
+   `$XDG_CONFIG_HOME/asanagi/config.json`, override with `ASANAGI_CONFIG`).
+   This file contains only non-secret fields: provider ID, upstream URL,
+   model, and the *name* of the environment variable holding the key.
+3. Providers and models from your existing OpenCode configuration
+   (`$OPENCODE_CONFIG`, then `~/.config/opencode/opencode.jsonc|json`; JSONC
+   comments and trailing commas are parsed, nothing is evaluated). The
+   configured default model wins; with several providers and no default, a
+   terminal prompt offers a numbered choice and non-interactive runs pick
+   deterministically and say so. Provider ID and model definitions are
+   preserved in the scoped session profile. Your OpenCode config file is
+   never rewritten, and a plaintext API key found there is never copied: the
+   launcher asks for the key once (hidden) or uses its `{env:VAR}` reference.
+4. A one-time prompt, whose non-secret answers are saved to the file in (2),
+   so the next `asanagi serve` does not ask for a URL or model again. If the
+   key is not in an environment variable, only the key is asked again; set
+   `ASANAGI_PROVIDER_API_KEY` in your shell to avoid even that.
+
+A legacy profile such as provider `asanagi` pointing at
+`http://127.0.0.1:8123/v1` with `*-free` models is recognised as the old local
+gateway, preserved untouched, and explained in the terminal: it is not an
+authorized upstream, so step 4 asks once for the provider behind the new
+gateway and saves it. The legacy 8123 strip proxy and 8125 engine are never
+used as upstream. If an authorized gateway is already listening on 8123, the
+launcher detects it via `/healthz` and uses its own free loopback port
+instead of conflicting; a listener on 8125 is reported as the unused legacy
+engine. A configured endpoint that is unreachable produces a clear message
+with a replacement-or-exit choice.
+
+The launcher starts a private loopback gateway for that OpenCode process
 and removes the temporary provider profile on exit. The OpenCode server binds
 to loopback unless you explicitly supply a different hostname. In Android shared
 storage, `serve` uses your real home directory to avoid the legacy PRoot path issue.
-For repeat runs without prompts, set `ASANAGI_UPSTREAMS` and `ASANAGI_MODEL`
-in your shell; the upstream keys stay in the gateway process.
+Repeat runs need no URL/model prompts once settings are saved or an existing
+OpenCode provider is reusable; upstream keys stay in the gateway process and
+are removed from the OpenCode child environment.
 
 To install from a checkout, or check startup separately:
 
@@ -137,7 +173,8 @@ python3 scripts/check-local-gateway.py 8123
 ```
 
 Linux tests exercise real loopback HTTP connections with test fixtures and
-simulated DNS failure; they are not model inference. Device-specific Termux
+simulated DNS failure, plus the installed launcher against a fake OpenCode
+and mock upstream; they are not model inference. Device-specific Termux
 and PRoot behavior, public HTTPS provider access, and a live OpenCode response
 require separate verification. The earlier hardware root cause is still
 unconfirmed: an upstream HTTP 429 and a local TCP refusal are distinct failures.
@@ -167,3 +204,24 @@ on a loopback port, `/healthz`, `/v1/models`, streaming chat completion, and
 the local probe script) also passed. Android/Termux/PRoot behavior and live
 provider inference are still **not** verified; run the device commands in
 [opencode-recovery.md](opencode-recovery.md) on the phone.
+
+## Integration repair verification (v0.3.2, 2026-12-17)
+
+Root cause of the reported bug: the v0.3.1 launcher only read
+`ASANAGI_UPSTREAMS`/`ASANAGI_MODEL` and never inspected the existing OpenCode
+configuration or any saved settings, so `asanagi serve` always prompted for a
+base URL even on a fully configured machine. Architecture A (authorized
+upstream behind a loopback gateway) is intentional; the fix is discovery,
+reuse, and one-time legacy migration, not reviving the legacy engine.
+
+Verified on Linux with mock upstreams and a fake OpenCode only:
+`python3 -m unittest discover -s tests -v` — 38 tests, all passing,
+including installed-launcher subprocess tests for existing-config reuse
+without prompts, saved-config reuse, legacy-only one-time migration with the
+user config preserved byte-for-byte, missing/invalid config, unreachable
+endpoint replacement-or-exit, plaintext-key non-copying, multi-provider
+determinism, running-gateway/legacy-engine detection, and installer
+preservation. A manual upgrade check (install v0.3.1 bundle, then v0.3.2,
+then repeat) preserved the existing legacy OpenCode config and reported it
+as detected. Android/Termux/PRoot and live inference remain **not**
+verified on a device.

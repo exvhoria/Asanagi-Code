@@ -4,6 +4,21 @@
 
 > Status: jalur pengelakan kuota di bawah tidak diterapkan atau diuji dalam perubahan ini. Untuk diagnosis koneksi lokal dan jalur provider resmi, lihat [pemulihan OpenCode](docs/opencode-recovery.md).
 
+## Status repair authorized gateway (v0.3.2, 2026-12-17)
+
+- [x] Integrasi OpenCode existing: launcher mendeteksi env, config Asanagi
+      tersimpan (non-secret), dan provider/model dari config OpenCode existing;
+      tidak prompt URL bila konfigurasi valid sudah ada.
+- [x] Migrasi profil legacy `asanagi` -> 8123: profil dipertahankan utuh,
+      upstream sah diminta sekali lalu URL/model/nama env var key disimpan;
+      serve berikutnya tanpa prompt URL. Legacy 8123/8125 tetap tidak dipakai
+      sebagai upstream (wontfix untuk quota-bypass).
+- [x] Deteksi gateway authorized yang sudah jalan di 8123 (tanpa bentrok port)
+      dan diagnosis legacy engine 8125; endpoint unreachable memberi pilihan
+      ganti/keluar yang jelas.
+- [x] Installer mendeteksi + preserve config existing, idempotent, tanpa
+      duplikat provider. Total 38 test lulus (mock upstream, launcher asli).
+
 ## Status repair authorized gateway (v0.3.1, 2026-12-17)
 
 Checklist quota-bypass historis di bawah ini berstatus **not-implemented /

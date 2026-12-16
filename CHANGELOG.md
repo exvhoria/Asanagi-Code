@@ -4,6 +4,44 @@ All notable changes to **Asanagi Code** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.3.2] - 2026-12-17
+
+### Fixed
+- **OpenCode integration**: `asanagi serve`/`run` no longer asks for a base
+  URL when a usable provider is already configured. Discovery order:
+  `ASANAGI_UPSTREAMS`/`ASANAGI_MODEL` environment, saved non-secret Asanagi
+  settings (`~/.config/asanagi/config.json`), then providers/models from the
+  existing OpenCode config (`$OPENCODE_CONFIG`,
+  `~/.config/opencode/opencode.jsonc|json`, JSONC comments/trailing commas
+  supported). Provider ID and model definitions are preserved in the scoped
+  session profile; the user's OpenCode config is never rewritten.
+- **Legacy profile migration**: an existing `asanagi` profile pointing at the
+  old local gateway (`127.0.0.1:8123`, `*-free` models) is recognised and
+  preserved byte-for-byte, explained in the terminal, and migrated with a
+  one-time authorized-upstream prompt. The non-secret answer (URL, model,
+  key environment-variable name) is saved, so later runs do not prompt for a
+  URL. The legacy 8123/8125 components are still never used as upstream.
+- **Local gateway detection**: a running authorized gateway on 8123 is
+  detected via `/healthz` and the session uses its own free loopback port
+  instead of conflicting; a legacy engine on 8125 is reported as unused.
+  Unreachable configured endpoints produce a clear message with a
+  replacement-or-exit choice instead of a traceback or a random URL.
+- **Credential preservation**: plaintext API keys in an existing config are
+  never copied to new files, logs, or the OpenCode child environment; the key
+  is requested once hidden or read from its `{env:VAR}` reference.
+- **Installer**: detects and reports existing OpenCode/Asanagi configuration
+  while preserving it; repeat installs and upgrades remain idempotent and
+  create no duplicate providers.
+
+### Added
+- Launcher integration regression tests (10) running the installed launcher
+  against a fake OpenCode and mock upstream: existing-config reuse without
+  prompts, saved-config reuse, legacy one-time migration, missing/invalid
+  config, unreachable endpoint replacement, plaintext-key non-copying,
+  multi-provider determinism, local gateway/legacy detection, and installer
+  preservation. Suite total: 38 tests, mock upstreams only; Android and live
+  inference remain unverified.
+
 ## [0.3.1] - 2026-12-17
 
 ### Fixed

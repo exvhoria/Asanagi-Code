@@ -108,16 +108,30 @@ git pull --ff-only
 bash install.sh
 ```
 
-Jalankan OpenCode lewat launcher. URL provider, API key (input tersembunyi,
-tidak disimpan), dan model ID diminta di terminal — masukkan sendiri di HP,
-jangan kirim lewat chat:
+Jalankan OpenCode lewat launcher:
 
 ```sh
 "$HOME/.local/bin/asanagi" serve
 ```
 
-Uji inferensi nyata satu kali (ganti URL dan model dengan provider yang memang
-Anda punya aksesnya; key tetap diminta tersembunyi oleh launcher):
+Sejak v0.3.2 launcher memakai ulang konfigurasi yang sudah ada (environment,
+pengaturan Asanagi tersimpan, lalu provider/model dari config OpenCode
+existing), jadi tidak ada prompt URL bila konfigurasi valid sudah ada. Bila
+yang ada hanya profil legacy `asanagi` ke gateway lama `127.0.0.1:8123`,
+profil itu dipertahankan apa adanya dan launcher meminta upstream sah
+**sekali** (URL + model + API key tersembunyi); URL/model/nama env var key
+disimpan di `~/.config/asanagi/config.json` (tanpa API key), sehingga serve
+berikutnya tidak meminta URL lagi. Agar key juga tidak diminta lagi, set
+`ASANAGI_PROVIDER_API_KEY` di shell Termux Anda sendiri — jangan kirim key
+lewat chat. Update dari v0.3.1 cukup install ulang:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main/install.sh | bash
+"$HOME/.local/bin/asanagi" serve
+```
+
+Uji inferensi nyata satu kali (memakai provider existing/terkonfigurasi;
+key dari environment atau diminta tersembunyi oleh launcher):
 
 ```sh
 "$HOME/.local/bin/asanagi" run 'Balas hanya dengan kata OK.'

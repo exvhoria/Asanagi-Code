@@ -1,5 +1,7 @@
 # Referensi Repo & Catatan openhop — Lengkap untuk ChatGPT
 
+
+> v0.3.2: launcher authorized kini mendeteksi dan memakai ulang config OpenCode existing; profil legacy 8123/8125 di bawah tetap historis, dipertahankan di config pengguna, dan tidak dipakai sebagai upstream. Lihat docs/authorized-gateway.md.
 > Repair branch: the old quota-bypass checklist is historical. The [authorized gateway and safe installer](docs/authorized-gateway.md) implement only connection-failure fallback. Android and live inference are not yet verified.
 
 > Catatan: ini referensi historis, bukan hasil verifikasi saat ini. Lihat [pemulihan OpenCode](docs/opencode-recovery.md) untuk diagnosis lokal dan penggunaan provider resmi tanpa rotasi identitas.
