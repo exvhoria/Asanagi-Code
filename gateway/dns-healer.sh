@@ -43,10 +43,22 @@ while true; do
             bash "$GW/gateway-launch.sh" start >> "$LOG" 2>&1 || true
         fi
     else
-        # An unreachable gateway (empty HTTP response) also counts as bad;
-        # otherwise the healer would never repair a fully dead listener.
-        fail=$((fail + 1))
         issues=$(printf '%s' "$H" | jq -r '.issues[]?' 2>/dev/null || true)
+        # Only repair states that actually break serving: a dead listener or
+        # unhealthy egress/DNS. WARP-only unavailability still serves via the
+        # direct fallback, and repairing would cause an avoidable outage.
+        repairable=0
+        if [ -z "$H" ]; then
+            repairable=1
+        elif printf '%s' "$issues" | grep -qE 'no_healthy_proxies|no_healthy_shared_proxies|model_catalog_stale'; then
+            repairable=1
+        fi
+        if [ "$repairable" -eq 0 ]; then
+            fail=0
+            sleep 60 9>&-
+            continue
+        fi
+        fail=$((fail + 1))
         # A dead listener needs a faster response than a stale catalog.
         limit=3
         [ -z "$H" ] && limit=2
