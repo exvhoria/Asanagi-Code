@@ -14,14 +14,14 @@ if [ "${ASANAGI_PROOT_CHILD:-0}" != "1" ] && [ ! -e /run/systemd/resolve/stub-re
    && command -v proot-distro >/dev/null 2>&1; then
     case "${1:-start}" in
         start)
-            if curl --noproxy '*' -fsS --max-time 4 "$API/healthz" 2>/dev/null \
+            if curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null \
                | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then
                 exit 0
             fi
             setsid nohup env ASANAGI_PROOT_CHILD=1 proot-distro login ubuntu -- \
                 bash "$0" start 9>&- </dev/null >> "$LAUNCH_LOG" 2>&1 &
             for _ in $(seq 1 90); do
-                if curl --noproxy '*' -fsS --max-time 4 "$API/healthz" 2>/dev/null \
+                if curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null \
                    | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then
                     exit 0
                 fi
