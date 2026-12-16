@@ -1,5 +1,9 @@
 # Referensi Repo & Catatan openhop — Lengkap untuk ChatGPT
 
+> Repair branch: the old quota-bypass checklist is historical. The [authorized gateway and safe installer](docs/authorized-gateway.md) implement only connection-failure fallback. Android and live inference are not yet verified.
+
+> Catatan: ini referensi historis, bukan hasil verifikasi saat ini. Lihat [pemulihan OpenCode](docs/opencode-recovery.md) untuk diagnosis lokal dan penggunaan provider resmi tanpa rotasi identitas.
+
 ## 1. openhop (Utama — Metode Paling Laris)
 - **URL**: https://openhop.cfd/source/
 - **Source ZIP**: https://openhop.cfd/download/openhop-source-e796fe9.zip

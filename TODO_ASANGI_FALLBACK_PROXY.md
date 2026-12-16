@@ -1,5 +1,9 @@
 # TODO: Fallback Proxy Pool untuk Asanagi Code (Kirim ke ChatGPT)
 
+> Repair branch: the old quota-bypass checklist is historical. The [authorized gateway and safe installer](docs/authorized-gateway.md) implement only connection-failure fallback. Android and live inference are not yet verified.
+
+> Status: jalur pengelakan kuota di bawah tidak diterapkan atau diuji dalam perubahan ini. Untuk diagnosis koneksi lokal dan jalur provider resmi, lihat [pemulihan OpenCode](docs/opencode-recovery.md).
+
 ## Konteks Masalah
 - **Strip proxy sudah jalan** (commit `4f9b63f`) — header `x-opencode-session` dibuang, engine pakai session kanonik + rotasi WARP IPv6 `/64`
 - **MASALAH SEKARANG**: Semua exit WARP cooling (8/32 exit cooling, 1 active, 1 standby) → semua request 429 "Free usage limit reached"
