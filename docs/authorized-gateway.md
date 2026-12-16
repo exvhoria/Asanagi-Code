@@ -7,10 +7,14 @@ Use Python 3.10+ with SSL, Bash, and Git. In native Termux the packages are
 with the account's normal package-install privileges. No Python packages,
 compiled gateway binaries, proxy pools, or paid dependencies are installed.
 
-For new installs and updates, use the main installer:
+For new installs and updates, prefer a reviewed checkout (below). The pipe
+form also works, but review first whenever possible:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main/install.sh | bash
+git clone https://github.com/exvhoria/Asanagi-Code.git
+cd Asanagi-Code
+less install.sh
+bash install.sh
 "$HOME/.local/bin/asanagi" serve
 ```
 
@@ -35,11 +39,16 @@ including reinstalls. This is not the upstream OpenCode version. To check an
 installed bundle, run `python3 "$HOME/.local/bin/asanagi-gateway.pyz" --version`.
 
 For a checkout update, run `git pull --ff-only` then the same commands. Prefer reviewing the checkout to
-running a download piped into Bash. The installer builds a single staged zipapp,
-starts an isolated loopback health probe, and replaces the executable atomically
-only if the probe passes. An unchanged bundle is not replaced. Config files,
-credentials, installed CLI, and existing services are not touched. Stop and
-relaunch this gateway after upgrading to load the new bundle.
+running a download piped into Bash. The installer builds a single staged,
+deterministic zipapp (identical source produces identical bytes regardless of
+checkout timestamps), starts an isolated loopback health probe, and replaces
+the executable atomically only if the probe passes. An unchanged bundle is
+not replaced, so repeat installs are no-ops. Config files, credentials,
+installed CLI, and existing services are not touched. An unrecognized
+`asanagi-gateway.pyz`, an unrecognized launcher, or a symlink at either target
+is preserved and the installer stops instead of overwriting it. The installed
+launcher also works when invoked through a symlink. Stop and relaunch this
+gateway after upgrading to load the new bundle.
 
 For migration, leave the legacy files unchanged. If its gateway already occupies
 8123, test the new gateway on 18123 with `--port 18123`; match the OpenCode
@@ -99,15 +108,28 @@ Ctrl+C or a background process with its own PID; no watchdog is installed.
 
 The gateway reads at most three administrator-configured endpoints and checks
 connectivity by opening a TCP/TLS connection before sending any HTTP request.
-It tries the next endpoint only on a pre-request connection failure, then
-returns 503 after exhausting the list. Failed certificate verification stops
-rather than falling back. After handing off an HTTP request it never replays
-it, even if the upstream drops the connection or returns 429/503. It relays
-the response body incrementally, including SSE. Endpoint DNS uses the host
-resolver; socket operations use connect and idle timeouts, but OS DNS lookup
-timing depends on the resolver. No WARP probing, session rewriting, or quota
-evasion is performed. Request bodies are bounded; only model listing and chat
-completions are proxied. This is a loopback tool, not a public reverse proxy.
+It tries the next endpoint only on a pre-request connection failure (DNS,
+refused, connect timeout, or a non-certificate TLS handshake failure), then
+returns 503 with a `failures` list after exhausting the endpoints. Failed
+certificate verification stops rather than falling back. After handing off an
+HTTP request it never replays it, even if the upstream drops the connection
+mid-response or returns 429/503; `Retry-After` is passed through unchanged.
+It relays the response body incrementally, including SSE, and a client
+disconnect mid-stream closes the upstream connection without replay. Query
+strings on `/v1/models` and `/v1/chat/completions` are forwarded. Only an
+allowlist of client headers is forwarded (`Accept`, `Accept-Language`,
+`User-Agent`, `OpenAI-Beta`, `OpenAI-Organization`, `OpenAI-Project`,
+`X-Request-Id`, `HTTP-Referer`, `X-Title`); `Authorization` is always replaced
+with the configured provider credential, so the local gateway key never leaves
+loopback. Safe response headers such as `X-Request-Id` and rate-limit headers
+are passed back. Endpoint DNS uses the host resolver; OS DNS lookup timing
+depends on the resolver. Connect timeout defaults to 10 seconds
+(`ASANAGI_CONNECT_TIMEOUT`, 1-60) and the upstream first-byte/idle timeout to
+300 seconds (`ASANAGI_UPSTREAM_TIMEOUT`, 10-1800), so long model thinking
+between SSE chunks is not cut off at 60 seconds. No WARP probing, session
+rewriting, or quota evasion is performed. Request bodies are bounded (8 MiB);
+only model listing and chat completions are proxied. This is a loopback tool,
+not a public reverse proxy.
 
 ```sh
 python3 -m unittest discover -s tests -v
@@ -119,3 +141,29 @@ simulated DNS failure; they are not model inference. Device-specific Termux
 and PRoot behavior, public HTTPS provider access, and a live OpenCode response
 require separate verification. The earlier hardware root cause is still
 unconfirmed: an upstream HTTP 429 and a local TCP refusal are distinct failures.
+
+
+## Repair verification (v0.3.1, 2026-12-17)
+
+Root causes fixed in this repair, each reproduced before the fix: query-string
+routes returned 404; useful request/response headers were dropped; a generic
+TLS handshake failure was misreported as certificate verification failure and
+never fell back; hard-coded 4s connect / 60s idle timeouts were too tight for
+mobile networks and long model thinking; the installer overwrote an
+unrecognized `asanagi-gateway.pyz`, produced a different bundle when only the
+source mtime changed, and installed a launcher that broke when invoked through
+a symlink; the OpenCode example configs still described the legacy free-tier
+setup. The historical 429 root cause remains exhausted free-tier quota, which
+is a provider limit, not a gateway bug; it is not bypassed here.
+
+Verified on Linux with mock upstreams only (no live inference):
+`python3 -m unittest discover -s tests -v` — 28 tests, all passing, covering
+connection-failure fallback, DNS/timeout fallback, TLS certificate no-fallback,
+429/503 no-replay with `Retry-After`, mid-response drop, incremental SSE,
+client disconnect, auth/framing/body guards, header allowlists, installer
+idempotency/determinism/preservation, and the authorized OpenCode examples.
+A standalone mock end-to-end run (temp HOME install, reinstall no-op, gateway
+on a loopback port, `/healthz`, `/v1/models`, streaming chat completion, and
+the local probe script) also passed. Android/Termux/PRoot behavior and live
+provider inference are still **not** verified; run the device commands in
+[opencode-recovery.md](opencode-recovery.md) on the phone.

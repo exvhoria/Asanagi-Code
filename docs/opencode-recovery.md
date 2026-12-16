@@ -13,8 +13,10 @@ dijalankan di sana). Perlu Python 3, tanpa paket Python eksternal.
 python3 scripts/check-local-gateway.py
 ```
 
-Port default adalah 8123 (endpoint klien) dan 8125 (endpoint engine), sesuai
-launcher pada revisi ini. Untuk port yang berbeda, berikan argumen port.
+Gateway authorized standalone memakai port 8123 secara default; launcher
+`asanagi serve` memilih port loopback bebas sendiri. Port 8125 adalah engine
+legacy dan tidak dipakai arsitektur authorized. Untuk port yang berbeda,
+berikan argumen port, misalnya `python3 scripts/check-local-gateway.py 8123`.
 
 - `ECONNREFUSED`: periksa pesan startup **pertama** pada proses yang seharusnya
   menerima koneksi; catat port dan lingkungan yang dipakai. Ini bukan HTTP 429
@@ -60,3 +62,83 @@ Pengujian diagnostik menggunakan fixture HTTP/transport, bukan respons model.
 Di komputer cloud tanpa gateway aktif, probe melaporkan `ECONNREFUSED` pada
 kedua port. Kondisi Termux/proot pengguna, sebab perangkat, dan inferensi
 upstream tidak diverifikasi.
+
+
+## Diagnosis cepat: ECONNREFUSED vs DNS vs 429 vs 503 vs TLS
+
+- `ECONNREFUSED` dari probe lokal: tidak ada proses yang mendengarkan di port
+  itu dari lingkungan tersebut (gateway belum jalan, port salah, atau proot
+  tidak bisa menjangkau listener Termux). Ini bukan kuota.
+- Gateway membalas 503 dengan `failures: ["dns"]`: resolver lingkungan itu
+  gagal menyelesaikan hostname provider. Periksa DNS Termux/proot; jangan
+  mengandalkan nameserver loopback seperti `[::1]:53` di dalam proot.
+- `failures: ["refused"]` / `["timeout"]` / `["tls"]`: koneksi ke semua
+  endpoint yang dikonfigurasi gagal sebelum request terkirim. Periksa jaringan,
+  URL base provider (harus berakhiran `/v1`), dan coba lagi; fallback antar
+  endpoint yang sah memang terjadi pada tahap ini.
+- HTTP 502 "TLS verification failed": sertifikat upstream tidak terverifikasi.
+  Gateway sengaja tidak fallback. Periksa jam perangkat dan CA; jangan matikan
+  verifikasi sertifikat.
+- HTTP 429 dari provider: batas resmi provider tercapai. Tunggu sesuai
+  `Retry-After`. Gateway tidak mengulang request ke endpoint lain.
+- HTTP 503 dari provider (bukan dari gateway): layanan provider sedang tidak
+  bisa memenuhi request. Request juga tidak diulang oleh gateway.
+
+## Perintah persis di Poco X8 Pro (Termux native)
+
+Jalankan di Termux native, bukan proot. OpenCode resmi harus sudah terpasang
+dan ada di `PATH` (`command -v opencode`).
+
+```sh
+pkg update && pkg install -y python git
+git clone https://github.com/exvhoria/Asanagi-Code.git
+cd Asanagi-Code
+less install.sh
+bash install.sh
+python3 "$HOME/.local/bin/asanagi-gateway.pyz" --version
+python3 "$HOME/.local/bin/asanagi-gateway.pyz" --self-test
+```
+
+Update berikutnya dari checkout yang sama (idempotent; config dan kredensial
+tidak disentuh):
+
+```sh
+cd "$HOME/Asanagi-Code"
+git pull --ff-only
+bash install.sh
+```
+
+Jalankan OpenCode lewat launcher. URL provider, API key (input tersembunyi,
+tidak disimpan), dan model ID diminta di terminal — masukkan sendiri di HP,
+jangan kirim lewat chat:
+
+```sh
+"$HOME/.local/bin/asanagi" serve
+```
+
+Uji inferensi nyata satu kali (ganti URL dan model dengan provider yang memang
+Anda punya aksesnya; key tetap diminta tersembunyi oleh launcher):
+
+```sh
+"$HOME/.local/bin/asanagi" run 'Balas hanya dengan kata OK.'
+```
+
+Mode standalone + health check, bila ingin gateway tetap di port 8123:
+
+```sh
+read -rsp 'Authorized provider API key: ' PROVIDER_API_KEY; printf '\n'
+export PROVIDER_API_KEY
+export ASANAGI_GATEWAY_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export ASANAGI_UPSTREAMS='[{"url":"https://provider.example/v1","key_env":"PROVIDER_API_KEY"}]'
+python3 "$HOME/.local/bin/asanagi-gateway.pyz" --port 8123 &
+gateway_pid=$!
+curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8123/healthz
+python3 scripts/check-local-gateway.py 8123
+kill "$gateway_pid"
+```
+
+Catatan proot: gateway sebaiknya tetap jalan native di Termux. Bila OpenCode
+dijalankan dari proot, verifikasi dulu dari dalam proot bahwa
+`python3 scripts/check-local-gateway.py 8123` bisa menjangkau listener
+Termux sebelum mengubah profil klien; kegagalan di sini biasanya
+`ECONNREFUSED` atau DNS `[::1]:53`, bukan 429.

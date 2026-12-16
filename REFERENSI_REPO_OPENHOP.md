@@ -4,6 +4,11 @@
 
 > Catatan: ini referensi historis, bukan hasil verifikasi saat ini. Lihat [pemulihan OpenCode](docs/opencode-recovery.md) untuk diagnosis lokal dan penggunaan provider resmi tanpa rotasi identitas.
 
+> Konsistensi 2026-12-17 (v0.3.1): referensi openhop di bawah tetap historis.
+> Implementasi saat ini adalah authorized gateway dengan fallback kegagalan
+> koneksi saja; tidak ada rotasi identitas, session stripping, atau pengelakan
+> kuota. Lihat `docs/authorized-gateway.md`.
+
 ## 1. openhop (Utama — Metode Paling Laris)
 - **URL**: https://openhop.cfd/source/
 - **Source ZIP**: https://openhop.cfd/download/openhop-source-e796fe9.zip

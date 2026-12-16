@@ -4,6 +4,38 @@ All notable changes to **Asanagi Code** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.3.1] - 2026-12-17
+
+### Fixed
+- **Authorized gateway routing**: query strings on `/v1/models` and
+  `/v1/chat/completions` are forwarded instead of returning 404; an allowlist
+  of client headers is forwarded upstream and safe response headers (request
+  ID, rate-limit) are returned, while the local gateway key never leaves
+  loopback.
+- **TLS-aware pre-request fallback**: generic TLS handshake failures now fall
+  back to the next configured endpoint like other connection failures;
+  certificate verification failures still stop with 502 and never fall back.
+- **Timeouts**: connect timeout defaults to 10s and upstream first-byte/idle
+  timeout to 300s (configurable via `ASANAGI_CONNECT_TIMEOUT` /
+  `ASANAGI_UPSTREAM_TIMEOUT`), replacing hard-coded 4s/60s values that cut off
+  mobile connections and long model thinking between SSE chunks.
+- **Installer idempotency**: the bundle is deterministic (identical source,
+  identical bytes), repeat installs are no-ops, an unrecognized
+  `asanagi-gateway.pyz`/launcher or symlink target is preserved instead of
+  overwritten, legacy-launcher backups are not duplicated, and the installed
+  launcher works through a symlink. Existing configs and credentials are
+  preserved.
+- **OpenCode examples**: `opencode.example.jsonc` (root and `gateway/`) now
+  describe the authorized provider profile instead of the legacy free-tier
+  setup.
+
+### Added
+- Regression tests for DNS/timeout fallback, all-endpoints-down 503, TLS
+  handling, 429/503 no-replay, incremental SSE, mid-response drop, client
+  disconnect, auth/framing/body guards, header allowlists, installer
+  determinism/preservation, and the authorized examples (28 tests total,
+  mock upstreams only; Android and live inference remain unverified).
+
 ## [Unreleased]
 
 ### Added

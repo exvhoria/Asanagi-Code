@@ -21,8 +21,34 @@ from urllib.parse import urlsplit
 ROUTES = {"/v1/models": "GET", "/v1/chat/completions": "POST"}
 MAX_BODY = 8 * 1024 * 1024
 MAX_UPSTREAMS = 3
-VERSION = "0.3.0"
-PATCH_SUMMARY = "One-step install; replaces the broken PRoot launcher with authorized OpenCode startup."
+VERSION = "0.3.1"
+PATCH_SUMMARY = "Authorized gateway repair: query routing, safe header forwarding, TLS-aware pre-request fallback, configurable timeouts, deterministic idempotent installer."
+# Only these client headers are forwarded upstream. Authorization is replaced
+# with the configured provider credential; the gateway key never leaves loopback.
+REQUEST_HEADERS = ("Accept", "Accept-Language", "User-Agent", "OpenAI-Beta",
+                   "OpenAI-Organization", "OpenAI-Project", "X-Request-Id",
+                   "HTTP-Referer", "X-Title")
+RESPONSE_HEADERS = ("Content-Type", "Content-Encoding", "Retry-After",
+                    "X-Request-Id", "OpenAI-Processing-Ms",
+                    "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset",
+                    "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset")
+
+
+def _timeout_env(name, default, low, high):
+    raw = os.environ.get(name, "")
+    if not raw:
+        return float(default)
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds") from None
+    if not low <= value <= high:
+        raise ValueError(f"{name} must be between {low} and {high} seconds")
+    return value
+
+
+def _safe_header(value):
+    return bool(value) and len(value) <= 1024 and not any(c in value for c in "\r\n\0")
 
 
 def upstreams(spec, gateway_port):
@@ -38,11 +64,14 @@ def upstreams(spec, gateway_port):
                 or not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*v1/?", u.path)
                 or any(part in (".", "..") for part in u.path.split("/"))):
             raise ValueError("upstream must be a base URL ending in /v1")
-        port = u.port
+        try:
+            port = u.port
+        except ValueError:
+            raise ValueError("upstream URL has an invalid port") from None
         loopback = u.hostname in ("127.0.0.1", "::1")
         if u.scheme != "https" and not (u.scheme == "http" and loopback):
             raise ValueError("upstreams require HTTPS except literal loopback")
-        if loopback and port in (8123, 8125, gateway_port):
+        if loopback and (port or (443 if u.scheme == "https" else 80)) in (8123, 8125, gateway_port):
             raise ValueError("upstream cannot point back at an Asanagi gateway port")
         key_var = value.get("key_env")
         if key_var is not None and (not isinstance(key_var, str)
@@ -59,9 +88,15 @@ def upstreams(spec, gateway_port):
 class Gateway(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, key, entries):
+    def __init__(self, address, key, entries, connect_timeout=None, upstream_timeout=None):
         self.key = key.encode("ascii")
         self.entries = entries
+        # Mobile networks and slow DNS need more than a few seconds to connect;
+        # long model thinking needs a generous idle window between SSE chunks.
+        self.connect_timeout = (_timeout_env("ASANAGI_CONNECT_TIMEOUT", 10, 1, 60)
+                                if connect_timeout is None else connect_timeout)
+        self.upstream_timeout = (_timeout_env("ASANAGI_UPSTREAM_TIMEOUT", 300, 10, 1800)
+                                 if upstream_timeout is None else upstream_timeout)
         self.capacity = threading.BoundedSemaphore(16)
         super().__init__(address, Handler)
 
@@ -80,6 +115,9 @@ class Gateway(ThreadingHTTPServer):
         except BaseException:
             self.capacity.release()
             raise
+
+    def handle_error(self, request, address):
+        pass  # Client disconnects are routine; never log tracebacks or secrets.
 
     def process_request_thread(self, request, address):
         try:
@@ -101,16 +139,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def local(self, status, payload):
         body = json.dumps(payload).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.write(body)
+        except OSError:
+            self.close_connection = True
 
     def do_GET(self):
-        if self.path == "/healthz":
+        if urlsplit(self.path).path == "/healthz":
             return self.local(200, {"status": "listening", "inference_verified": False})
         return self.forward("GET")
 
@@ -118,7 +159,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.forward("POST")
 
     def forward(self, method):
-        if ROUTES.get(self.path) != method:
+        split = urlsplit(self.path)
+        route = split.path
+        if ROUTES.get(route) != method:
             return self.local(404, {"error": "unsupported route or method"})
         provided = self.headers.get("Authorization", "").encode("utf-8")
         if not hmac.compare_digest(provided, b"Bearer " + self.server.key):
@@ -146,13 +189,20 @@ class Handler(BaseHTTPRequestHandler):
         failures = []
         for u, key in self.server.entries:
             cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-            conn = cls(u.hostname, u.port, timeout=4)
+            conn = cls(u.hostname, u.port, timeout=self.server.connect_timeout)
             try:
                 # Fallback is safe here only: no HTTP request bytes have been sent.
                 conn.connect()
-            except ssl.SSLError:
+            except ssl.SSLCertVerificationError:
+                # A certificate problem must never be bypassed via another route.
                 conn.close()
                 return self.local(502, {"error": "upstream TLS verification failed"})
+            except ssl.SSLError:
+                # Other TLS handshake failures happen before any request bytes
+                # are sent, so trying the next configured endpoint is safe.
+                conn.close()
+                failures.append("tls")
+                continue
             except (OSError, http.client.HTTPException) as exc:
                 conn.close()
                 failures.append("dns" if isinstance(exc, socket.gaierror) else
@@ -160,24 +210,33 @@ class Handler(BaseHTTPRequestHandler):
                                 "timeout" if isinstance(exc, TimeoutError) else "connect")
                 continue
             try:
-                conn.sock.settimeout(60)
+                conn.sock.settimeout(self.server.upstream_timeout)
                 headers = {"Accept-Encoding": "identity", "Accept": "*/*"}
+                for name in REQUEST_HEADERS:
+                    value = self.headers.get(name)
+                    if value and _safe_header(value.strip()):
+                        headers[name] = value.strip()
                 if key:
                     headers["Authorization"] = "Bearer " + key
                 if body is not None:
                     headers["Content-Type"] = "application/json"
-                conn.request(method, u.path.rstrip("/") + self.path[3:], body, headers)
+                target = u.path.rstrip("/") + route[3:]
+                if split.query:
+                    target += "?" + split.query
+                conn.request(method, target, body, headers)
                 response = conn.getresponse()
             except (OSError, http.client.HTTPException):
                 conn.close()
                 return self.local(502, {"error": "upstream failed after connection; request was not replayed"})
             try:
                 self.send_response(response.status)
-                for name in ("Content-Type", "Content-Encoding", "Retry-After", "Content-Length"):
+                for name in RESPONSE_HEADERS:
                     value = response.getheader(name)
-                    if value and (name != "Content-Length" or
-                                  (not response.chunked and re.fullmatch(r"[0-9]+", value))):
-                        self.send_header(name, value)
+                    if value and _safe_header(value.strip()):
+                        self.send_header(name, value.strip())
+                length = response.getheader("Content-Length")
+                if length and not response.chunked and re.fullmatch(r"[0-9]+", length):
+                    self.send_header("Content-Length", length)
                 self.close_connection = True
                 self.send_header("Connection", "close")
                 self.end_headers()

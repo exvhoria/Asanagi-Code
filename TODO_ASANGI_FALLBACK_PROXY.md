@@ -4,6 +4,30 @@
 
 > Status: jalur pengelakan kuota di bawah tidak diterapkan atau diuji dalam perubahan ini. Untuk diagnosis koneksi lokal dan jalur provider resmi, lihat [pemulihan OpenCode](docs/opencode-recovery.md).
 
+## Status repair authorized gateway (v0.3.1, 2026-12-17)
+
+Checklist quota-bypass historis di bawah ini berstatus **not-implemented /
+wontfix**: rotasi WARP/Tor untuk 429, session stripping, dan pengelakan kuota
+tidak diterapkan. Yang dikerjakan dan diverifikasi (mock upstream di Linux,
+28 unit test lulus, bukan live inference):
+
+- [x] Fallback hanya pada kegagalan koneksi sebelum request terkirim
+      (DNS/refused/timeout/TLS handshake), semua endpoint gagal -> 503.
+- [x] 429/503 upstream diteruskan apa adanya (`Retry-After` utuh), tanpa replay.
+- [x] Kegagalan verifikasi sertifikat TLS tidak fallback (502).
+- [x] Query string `/v1/models` & `/v1/chat/completions` diteruskan.
+- [x] Header allowlist dua arah; gateway key tidak bocor ke upstream.
+- [x] Timeout koneksi/upstream dapat dikonfigurasi (default 10s/300s).
+- [x] SSE incremental, drop di tengah respons, dan client disconnect tanpa replay.
+- [x] Installer deterministik + idempotent, preserve config/kredensial,
+      menolak menimpa bundle/launcher asing atau symlink, launcher symlink aman.
+- [x] Contoh config OpenCode diganti profil authorized (`your-model-id`).
+- [ ] Verifikasi Android/Termux/proot di perangkat (Poco X8 Pro) — perintah
+      persis ada di `docs/opencode-recovery.md`.
+- [ ] Live inference dengan provider sah milik pengguna — belum diverifikasi.
+
+Detail root cause, perintah test, dan hasil aktual: `docs/authorized-gateway.md`.
+
 ## Konteks Masalah
 - **Strip proxy sudah jalan** (commit `4f9b63f`) — header `x-opencode-session` dibuang, engine pakai session kanonik + rotasi WARP IPv6 `/64`
 - **MASALAH SEKARANG**: Semua exit WARP cooling (8/32 exit cooling, 1 active, 1 standby) → semua request 429 "Free usage limit reached"

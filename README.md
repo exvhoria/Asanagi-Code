@@ -11,15 +11,27 @@ Perlu Bash, Git, dan Python 3.10+ dengan SSL. Launcher memakai OpenCode CLI resm
 yang sudah terpasang; installer tidak menggantinya.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main/install.sh | bash
+git clone https://github.com/exvhoria/Asanagi-Code.git
+cd Asanagi-Code
+less install.sh
+bash install.sh
 "$HOME/.local/bin/asanagi" serve
 ```
 
 Launcher meminta URL provider dan model yang aksesnya sah. Masukkan API key
-di terminal saat diminta; input disembunyikan dan tidak disimpan. Installer
-mencadangkan launcher PRoot lama dan tidak mengubah profil OpenCode yang ada.
+di terminal saat diminta; input disembunyikan dan tidak disimpan. Installer bersifat idempotent: install/update berulang aman, bundle yang tidak
+berubah tidak diganti, launcher PRoot lama dicadangkan, dan profil OpenCode
+serta kredensial yang ada tidak diubah.
 Lihat [panduan setup, upgrade, dan pengujian](docs/authorized-gateway.md).
 
 Gateway hanya menerima koneksi loopback. Fallback hanya terjadi bila koneksi
 ke upstream gagal sebelum request dikirim. Respons 429/503 tidak diulang
 dan batas resmi provider tetap berlaku.
+
+Contoh profil klien ada di `opencode.example.jsonc` (provider
+`asanagi-authorized`, model placeholder `your-model-id`, API key gateway dari
+environment). Untuk perintah persis di Termux Android dan diagnosis
+ECONNREFUSED/DNS/429/503/TLS, lihat
+[docs/opencode-recovery.md](docs/opencode-recovery.md). Verifikasi saat ini
+berbasis mock upstream di Linux; live inference dan perangkat Android belum
+terverifikasi.
