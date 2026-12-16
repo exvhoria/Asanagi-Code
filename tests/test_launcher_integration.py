@@ -155,7 +155,7 @@ class LauncherIntegration(unittest.TestCase):
 
     def test_saved_asanagi_config_reused_without_prompt(self):
         saved = self.home / ".config/asanagi/config.json"
-        saved.parent.mkdir(parents=True)
+        saved.parent.mkdir(parents=True, exist_ok=True)
         saved.write_text(json.dumps({"version": 1, "provider_id": "savedprov",
                                      "upstream_url": self.upstream_url,
                                      "model": "model-a", "key_env": "TEST_PROVIDER_KEY"}))
@@ -176,7 +176,7 @@ class LauncherIntegration(unittest.TestCase):
         stdin = f"{self.upstream_url}\nmodel-x\nentered-secret\n"
         first = self.run_launcher(stdin=stdin)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn("old local gateway", first.stderr)
+        self.assertIn("local gateway", first.stderr)
         self.assertIn("preserved untouched", first.stderr)
         self.assertEqual(config.read_bytes(), before)
         self.assertEqual(self.record()["profile"]["model"], "asanagi/model-x")
@@ -273,8 +273,8 @@ class LauncherIntegration(unittest.TestCase):
         })
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("already listening", result.stderr)
-        self.assertIn("legacy engine detected", result.stderr)
-        self.assertIn("no requests are forwarded to it", result.stderr)
+        self.assertIn("legacy engine on", result.stderr)
+        self.assertIn("ignored", result.stderr)
 
     def test_installer_detects_and_preserves_existing_configuration(self):
         config = self.write_opencode_config('{"existing":"preserve-me"}')
@@ -288,7 +288,9 @@ class LauncherIntegration(unittest.TestCase):
             self.assertIn("Existing OpenCode configuration detected", result.stdout)
             self.assertIn("Saved Asanagi settings detected", result.stdout)
             self.assertEqual(config.read_text(), '{"existing":"preserve-me"}')
-            self.assertEqual(saved.read_text(), '{"existing":"saved"}')
+            preserved = json.loads(saved.read_text())
+            self.assertEqual(preserved["existing"], "saved")
+            self.assertIn(preserved["install_mode"], ("authorized", "original"))
 
 
 if __name__ == "__main__":

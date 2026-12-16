@@ -156,3 +156,35 @@ dijalankan dari proot, verifikasi dulu dari dalam proot bahwa
 `python3 scripts/check-local-gateway.py 8123` bisa menjangkau listener
 Termux sebelum mengubah profil klien; kegagalan di sini biasanya
 `ECONNREFUSED` atau DNS `[::1]:53`, bukan 429.
+
+## Update ke v0.3.3 dan repair kasus 8085 (Termux)
+
+Bila `asanagi serve` melaporkan upstream `http://127.0.0.1:8085/v1`
+unreachable: 8085 adalah OpenRouter Bridge legacy v2.0, bukan upstream sah,
+dan discovery v0.3.2 salah memilihnya. Update lalu repair:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main/install.sh | bash
+# menu installer: pilih 4 (Repair) untuk kasus 8085,
+# atau 1 (Original) untuk instalasi musl + gateway terintegrasi
+"$HOME/.local/bin/asanagi" doctor
+"$HOME/.local/bin/asanagi" serve
+```
+
+Non-interaktif setara:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main/install.sh | bash -s -- --mode repair
+"$HOME/.local/bin/asanagi" serve
+```
+
+Yang terjadi: installer memperbarui bundle/launcher dan menjalankan repair —
+saved upstream 8085 yang invalid dicadangkan lalu dibuang (provider/model/
+referensi key/mode dipertahankan, config OpenCode tidak diubah). `serve`
+berikutnya meminta upstream sah **sekali** bila belum ada yang valid, menyimpan
+URL/model/nama env var key (bukan API key), dan serve setelahnya tanpa prompt
+URL. Pipeline yang benar: OpenCode -> gateway lokal `127.0.0.1:8123` ->
+upstream sah. Port 8080/8085/8125 adalah komponen legacy dan tidak dipakai.
+Gateway terintegrasi bisa dikelola dengan
+`asanagi gateway start|status|stop`; gateway yang listening belum membuktikan
+inferensi berhasil — upstream di belakangnya juga harus menjawab.

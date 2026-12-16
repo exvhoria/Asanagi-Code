@@ -4,6 +4,24 @@
 
 > Status: jalur pengelakan kuota di bawah tidak diterapkan atau diuji dalam perubahan ini. Untuk diagnosis koneksi lokal dan jalur provider resmi, lihat [pemulihan OpenCode](docs/opencode-recovery.md).
 
+## Status restore installer original + fix discovery 8085 (v0.3.3, 2026-12-17)
+
+- [x] Asal 8085 teridentifikasi dari history: OpenRouter Bridge legacy v2.0
+      (provider `openrouter` -> 127.0.0.1:8085/v1 di config lama). Discovery
+      v0.3.2 salah memilihnya sebagai upstream; kini semua listener legacy
+      8080/8085/8123/8125 diklasifikasi profil lokal, bukan upstream.
+- [x] Saved config berisi upstream 8085 invalid bisa di-repair
+      (`asanagi repair`, menu Repair installer, atau migrasi saat serve)
+      dengan backup, preserve provider/model/key reference/mode.
+- [x] Menu installer original direstore (Original musl / Authorized /
+      Update / Repair / Exit), mode eksplisit + persisten, non-TTY tidak hang.
+- [x] Mode original: OpenCode CLI v2.2.7 ARM64 musl historis + runtime musl
+      Alpine + patchelf + smoke test + rollback `.last-good`, gateway lokal
+      terintegrasi + supervisor `asanagi gateway start|status|stop`.
+      Engine/WARP/bridge legacy tetap wontfix (quota-bypass).
+- [x] Total 45 test lulus (fixture musl + mock upstream, subprocess asli).
+- [ ] Verifikasi Android/Termux/proot + eksekusi musl ARM64 di Poco X8 Pro.
+
 ## Status repair authorized gateway (v0.3.2, 2026-12-17)
 
 - [x] Integrasi OpenCode existing: launcher mendeteksi env, config Asanagi

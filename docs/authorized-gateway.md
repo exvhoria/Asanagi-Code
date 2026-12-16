@@ -18,7 +18,56 @@ bash install.sh
 "$HOME/.local/bin/asanagi" serve
 ```
 
-This requires the existing official `opencode` executable on PATH.
+Authorized mode requires an existing official `opencode` executable on PATH; original mode installs the musl CLI itself (ARM64).
+
+
+### Installer menu and original musl mode (v0.3.3)
+
+Interactive installs show the original menu: **1) Original Asanagi
+installation (ARM64 musl + integrated gateway)**, 2) Authorized-provider
+gateway installation, 3) Update existing installation, 4) Repair existing
+installation, 5) Exit. Non-interactive installs use
+`bash install.sh --mode original|authorized|update|repair` (or
+`ASANAGI_INSTALL_MODE`); without a TTY nothing hangs — existing installs
+update, fresh ARM64 Termux/PRoot defaults to original, everything else to
+authorized. The chosen mode is persisted as `install_mode` in
+`~/.config/asanagi/config.json` and respected by update/repair.
+
+Original mode restores the historical installation process (pre-v0.3.0
+`install.sh`, e.g. commit `4f9b63f`, and `install-legacy-v2.0.sh`): OpenCode
+CLI **v2.2.7 ARM64 musl** from the sst/opencode release tarball
+(`opencode-linux-arm64-musl.tar.gz`; override with `ASANAGI_CLI_URL`,
+`ASANAGI_CLI_TARBALL`, `ASANAGI_CLI_VERSION`, pin with `ASANAGI_CLI_SHA256`),
+the bundled musl loader (pinned SHA-256) plus Alpine libstdc++/libgcc,
+patchelf interpreter/rpath, a `--version` smoke test before promotion, and
+`.last-good` rollback. The CLI lands in `~/.local/share/asanagi/cli/opencode`
+with `VERSION`/`SHA256` records; repeat installs are no-ops. The `asanagi`
+OpenCode provider for the integrated gateway (`http://127.0.0.1:8123/v1`) is
+merged only when absent and a model is known, with a config backup and
+without deleting other providers. The legacy quota-bypass engine, WARP pool,
+strip proxy, and OpenRouter bridge are **not** revived.
+
+Pipeline: **OpenCode -> Asanagi local gateway (127.0.0.1:8123) -> authorized
+upstream.** Manage the integrated gateway with
+`asanagi gateway start|status|stop|restart` (PID/log/state key under
+`~/.local/state/asanagi`, health-checked). Gateway listening does not prove
+inference works; the upstream behind it must also answer.
+
+### Loopback discovery fix: port 8085 (v0.3.3)
+
+Port **8085 is the legacy OpenRouter bridge** from the v2.0 architecture; old
+configs carry an `openrouter` provider pointing at
+`http://127.0.0.1:8085/v1`. v0.3.2 only excluded legacy ports 8123/8125, so
+that dead bridge profile could be auto-selected (and saved) as the upstream.
+Discovery now classifies every known legacy loopback listener — 8080
+(opencode2api gateway), 8085 (OpenRouter bridge), 8123 (local gateway), 8125
+(legacy engine) — as a preserved local profile, never an upstream. Other
+loopback endpoints qualify only when `GET /v1/models` identifies a healthy
+local model server, or with `ASANAGI_ALLOW_LOOPBACK_UPSTREAM=1` for a local
+server you operate. If a saved config already contains an invalid legacy
+upstream, `asanagi repair` (or installer menu Repair, or the next `serve`
+migration) backs it up and removes only the bad upstream, preserving
+provider/model/key reference/mode. `asanagi doctor` is the read-only report.
 
 ### Existing-configuration discovery (v0.3.2)
 

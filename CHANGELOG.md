@@ -4,6 +4,52 @@ All notable changes to **Asanagi Code** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.3.3] - 2026-12-17
+
+### Fixed
+- **Broken upstream discovery (8085)**: port 8085 is the legacy OpenRouter
+  bridge from the v2.0 architecture (`openrouter` provider in old configs),
+  not an authorized upstream. v0.3.2 only excluded legacy ports 8123/8125,
+  so a dead `http://127.0.0.1:8085/v1` profile could be auto-selected and
+  saved, locking the user into an unreachable upstream. Discovery now
+  classifies every known legacy loopback listener (8080 gateway, 8085
+  bridge, 8123 local gateway, 8125 engine) as a preserved local profile,
+  never an upstream; other loopback endpoints qualify only when a
+  `/v1/models` probe identifies a healthy local model server (or
+  `ASANAGI_ALLOW_LOOPBACK_UPSTREAM=1`). A saved config already containing an
+  invalid legacy upstream is repaired with backup by `asanagi repair`, the
+  installer Repair menu, or the next `serve` migration prompt.
+- **Legacy noise**: a running legacy engine on 8125 is now a one-line note;
+  `asanagi doctor` shows the full port/config diagnosis. Serve output states
+  mode, provider, model, and upstream. Gateway availability is explicitly
+  distinguished from inference availability.
+
+### Added
+- **Original installer experience restored**: interactive menu
+  (1 Original ARM64 musl + integrated gateway, 2 Authorized-provider
+  gateway, 3 Update, 4 Repair, 5 Exit), explicit persistent install mode,
+  and non-interactive `--mode`/`ASANAGI_INSTALL_MODE` with safe defaults
+  (existing installs update; fresh ARM64 Termux/PRoot defaults to original;
+  otherwise authorized). Original mode installs the historical OpenCode
+  v2.2.7 ARM64 musl CLI (sst/opencode release tarball, optional
+  `ASANAGI_CLI_SHA256` pin, recorded hash, `.last-good` rollback), the
+  bundled musl loader (pinned SHA-256) plus Alpine libstdc++/libgcc,
+  patchelf interpreter/rpath, smoke test before promotion, and merges the
+  `asanagi` provider for the integrated gateway only when absent, with
+  backup and without deleting other providers. The legacy quota-bypass
+  engine/bridge/WARP components are not revived.
+- **Gateway supervisor**: `asanagi gateway start|status|stop|restart`
+  manages the integrated local gateway on 127.0.0.1:8123 (PID/log/state key
+  under `~/.local/state/asanagi`, health-checked, no restart loop on 429).
+- **Repair/doctor commands**: `asanagi repair` fixes an invalid saved
+  upstream while preserving provider/model/key reference/mode;
+  `asanagi doctor` is the read-only diagnosis.
+- Regression tests: suite total 45 (7 new installer-mode tests: menu,
+  original musl fixture install/merge/idempotency, checksum failure, wrong
+  arch, PRoot detection, 8085 discovery, saved-8085 repair, supervisor).
+  Mock upstreams and fixture CLI only; Android/musl execution and live
+  inference remain unverified on device.
+
 ## [0.3.2] - 2026-12-17
 
 ### Fixed

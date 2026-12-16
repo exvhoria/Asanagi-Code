@@ -21,8 +21,8 @@ from urllib.parse import urlsplit
 ROUTES = {"/v1/models": "GET", "/v1/chat/completions": "POST"}
 MAX_BODY = 8 * 1024 * 1024
 MAX_UPSTREAMS = 3
-VERSION = "0.3.2"
-PATCH_SUMMARY = "OpenCode integration repair: existing config discovery and reuse, legacy profile migration with one-time upstream prompt, persistent non-secret settings, local gateway detection."
+VERSION = "0.3.3"
+PATCH_SUMMARY = "Original installer menu and musl CLI restore, legacy loopback discovery fix (8085 OpenRouter bridge is not an upstream), saved-config repair, gateway supervisor."
 # Only these client headers are forwarded upstream. Authorization is replaced
 # with the configured provider credential; the gateway key never leaves loopback.
 REQUEST_HEADERS = ("Accept", "Accept-Language", "User-Agent", "OpenAI-Beta",
@@ -261,7 +261,17 @@ class Handler(BaseHTTPRequestHandler):
 # used as that upstream. What was missing was discovery: the launcher only
 # read ASANAGI_UPSTREAMS, so every existing setup still got a URL prompt.
 
-LEGACY_PORTS = (8123, 8125)
+# Known loopback listeners from the historical Asanagi architecture. None of
+# them is an authorized upstream: 8080 was the opencode2api gateway, 8085 the
+# OpenRouter bridge, 8123 the strip proxy (later the authorized gateway), and
+# 8125 the legacy engine. Discovery must never auto-select them; v0.3.2 only
+# excluded 8123/8125, so an existing `openrouter` provider pointing at the
+# dead 8085 bridge was wrongly chosen as the upstream.
+LEGACY_PORTS = (8080, 8085, 8123, 8125)
+LEGACY_PORT_NAMES = {8080: "legacy opencode2api gateway",
+                     8085: "legacy OpenRouter bridge",
+                     8123: "local gateway",
+                     8125: "legacy engine"}
 MODEL_RE = r"[A-Za-z0-9._:/-]{1,200}"
 ENV_NAME_RE = r"[A-Za-z_][A-Za-z0-9_]*"
 
@@ -327,8 +337,8 @@ def _read_json_file(path):
         return parse_jsonc(handle.read())
 
 
-def load_persistent_config():
-    """Non-secret Asanagi settings saved after a successful setup."""
+def load_saved_raw():
+    """Raw saved Asanagi settings dict, or None. Never raises."""
     path = asanagi_config_path()
     if not os.path.isfile(path):
         return None
@@ -338,7 +348,24 @@ def load_persistent_config():
         print(f"Asanagi: ignoring unreadable saved config {path} ({exc.__class__.__name__}).",
               file=sys.stderr)
         return None
-    if not isinstance(data, dict):
+    return data if isinstance(data, dict) else None
+
+
+def install_mode():
+    """Persisted installation mode: 'original', 'authorized', or None."""
+    mode = os.environ.get("ASANAGI_INSTALL_MODE", "").strip().lower()
+    if mode in ("original", "authorized"):
+        return mode
+    saved = load_saved_raw() or {}
+    mode = saved.get("install_mode")
+    return mode if mode in ("original", "authorized") else None
+
+
+def load_persistent_config():
+    """Non-secret Asanagi settings saved after a successful setup."""
+    path = asanagi_config_path()
+    data = load_saved_raw()
+    if data is None:
         return None
     url, model = data.get("upstream_url"), data.get("model")
     if not isinstance(url, str) or not isinstance(model, str):
@@ -350,15 +377,47 @@ def load_persistent_config():
     if not (isinstance(provider, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", provider)):
         provider = "asanagi-authorized"
     return {"provider_id": provider, "url": url, "model": model,
-            "key_env": key_env, "models": [model], "source": f"saved Asanagi config ({path})"}
+            "key_env": key_env, "models": [model],
+            "install_mode": data.get("install_mode"),
+            "source": f"saved Asanagi config ({path})"}
+
+
+def _backup_saved_config(path):
+    """Back up our own saved config before replacing an invalid upstream."""
+    if not os.path.isfile(path):
+        return None
+    for suffix in (".bak", ".bak.1", ".bak.2", ".bak.3"):
+        backup = path + suffix
+        if not os.path.exists(backup):
+            try:
+                shutil.copy2(path, backup)
+                return backup
+            except OSError:
+                return None
+    return None
 
 
 def save_persistent_config(candidate):
-    """Persist only non-secret fields; never an API key."""
+    """Persist only non-secret fields; never an API key.
+
+    The persisted install mode is preserved, and a previous saved config
+    whose upstream was a legacy/invalid loopback endpoint is backed up
+    before it is replaced (the v0.3.2 8085 lock-in repair).
+    """
     path = asanagi_config_path()
+    previous = load_saved_raw() or {}
+    mode = candidate.get("install_mode") or previous.get("install_mode")
     payload = {"version": 1, "provider_id": candidate["provider_id"],
                "upstream_url": candidate["url"], "model": candidate["model"],
                "key_env": candidate.get("key_env")}
+    if mode in ("original", "authorized"):
+        payload["install_mode"] = mode
+    previous_url = previous.get("upstream_url")
+    if isinstance(previous_url, str) and previous_url != candidate["url"] and (
+            _is_legacy_local(previous_url) or not _normalize_base_url(previous_url)):
+        backup = _backup_saved_config(path)
+        if backup:
+            print(f"Asanagi: previous saved config backed up to {backup}.", file=sys.stderr)
     try:
         directory = os.path.dirname(path)
         if directory:
@@ -403,11 +462,56 @@ def _normalize_base_url(raw):
     return url
 
 
-def _is_legacy_local(url):
+def _url_port(url):
     u = urlsplit(url)
-    if u.hostname not in ("127.0.0.1", "::1", "localhost"):
+    try:
+        return u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def _is_loopback(url):
+    return urlsplit(url).hostname in ("127.0.0.1", "::1", "localhost")
+
+
+def _is_legacy_local(url):
+    if not _is_loopback(url):
         return False
-    return (u.port or (443 if u.scheme == "https" else 80)) in LEGACY_PORTS
+    return _url_port(url) in LEGACY_PORTS
+
+
+def probe_local_models(url):
+    """Identify a healthy local model server via GET {base}/models.
+
+    Only used for loopback endpoints on ports that are not known legacy
+    Asanagi listeners. A compatible JSON model list is the evidence that
+    this is a model server the user operates, not a dead bridge profile.
+    """
+    u = urlsplit(url)
+    conn = http.client.HTTPConnection(u.hostname, _url_port(url), timeout=1.5)
+    try:
+        conn.request("GET", u.path.rstrip("/") + "/models",
+                     headers={"Accept": "application/json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return False
+        payload = json.loads(response.read(65536) or b"{}")
+        return isinstance(payload, dict) and isinstance(payload.get("data"), list)
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def _loopback_candidate_ok(candidate):
+    """May this loopback endpoint be auto-selected as the upstream?"""
+    if not _is_loopback(candidate["url"]):
+        return True
+    if _is_legacy_local(candidate["url"]):
+        return False
+    if os.environ.get("ASANAGI_ALLOW_LOOPBACK_UPSTREAM") == "1":
+        return True
+    return probe_local_models(candidate["url"])
 
 
 def discover_opencode():
@@ -630,11 +734,27 @@ def resolve_client_config():
             model = _prompt_line("Model ID supported by that provider: ")
         return spec_env, model, "asanagi-authorized", [model]
 
+    # Loopback endpoints are not auto-selected as upstreams unless they are
+    # a healthy local model server (see _loopback_candidate_ok). Known legacy
+    # listeners (8080/8085/8123/8125) never qualify. This is the 8085 fix:
+    # an existing `openrouter` profile pointing at the dead legacy bridge
+    # must not beat migration to a real authorized upstream.
+    usable, local_unverified = [], []
+    for entry in candidates:
+        (usable if _loopback_candidate_ok(entry) else local_unverified).append(entry)
     candidate = None
-    if saved and _normalize_base_url(saved["url"]) and not _is_legacy_local(saved["url"]):
+    if saved and _normalize_base_url(saved["url"]) and _loopback_candidate_ok(saved):
         candidate = saved
-    elif candidates:
-        candidate = _choose_candidate(candidates)
+    elif usable:
+        candidate = _choose_candidate(usable)
+    if candidate is None and saved and _normalize_base_url(saved["url"]):
+        print(f"Asanagi: saved upstream {saved['url']} is a legacy/unverified local "
+              "endpoint, not a usable authorized upstream; it will be repaired "
+              "below and the old saved config backed up. Your OpenCode config "
+              "is untouched.", file=sys.stderr)
+        legacy = legacy or [saved]
+    if candidate is None and local_unverified and not legacy:
+        legacy = local_unverified
 
     if candidate is not None:
         candidate = dict(candidate)
@@ -657,6 +777,11 @@ def resolve_client_config():
                          "url": _normalize_base_url(replacement) or replacement,
                          "model": model, "models": [model], "key_env": None,
                          "source": "replacement entered at prompt"}
+            if _is_legacy_local(candidate["url"]):
+                raise ValueError(
+                    f"Port {_url_port(candidate['url'])} is the "
+                    f"{LEGACY_PORT_NAMES.get(_url_port(candidate['url']), 'legacy listener')}, "
+                    "not an authorized upstream. Enter the provider base URL instead.")
             error = probe_upstream(candidate["url"]) if _normalize_base_url(candidate["url"]) else "invalid URL"
             if error:
                 raise ValueError(f"Replacement upstream is unreachable ({error}).")
@@ -674,33 +799,255 @@ def resolve_client_config():
     # No reusable upstream. A legacy profile explains why: it points at the
     # old local gateway, which is not an upstream in this architecture.
     provider_id = "asanagi-authorized"
+    if saved and saved.get("provider_id"):
+        provider_id = saved["provider_id"]
+    elif legacy and legacy[0]["provider_id"] == "asanagi":
+        provider_id = "asanagi"
     if legacy:
-        provider_id = legacy[0]["provider_id"]
-        print(f"Asanagi: found your existing '{provider_id}' OpenCode profile pointing at "
-              f"{legacy[0]['url']} (the old local gateway). That profile and its models are "
-              "preserved untouched, but the old gateway/engine is not an authorized "
-              "upstream, so the new gateway still needs one provider behind it. "
-              "You will be asked once; the non-secret answer is saved for next time.",
+        found = "; ".join(
+            f"'{record['provider_id']}' -> {record['url']} "
+            f"({LEGACY_PORT_NAMES.get(_url_port(record['url']), 'unreachable/unverified local endpoint')})"
+            for record in legacy)
+        print(f"Asanagi: found existing local profile(s): {found}. "
+              "Those profiles and their models are preserved untouched, but none is a usable "
+              "authorized upstream, so the integrated gateway still needs one provider "
+              "behind it. Enter a replacement below, or press Enter to exit and run "
+              "`asanagi repair` for diagnosis. The non-secret answer is saved.",
               file=sys.stderr)
     else:
         print("Asanagi: no existing provider configuration was found. Enter an authorized "
               "OpenAI-compatible provider once; the URL and model (never the API key) "
               "are saved for next time.", file=sys.stderr)
     url = _prompt_line("Authorized OpenAI-compatible base URL (ending in /v1): ")
+    if not url and legacy:
+        raise ValueError(f"Configured endpoint {legacy[0]['url']} is unreachable/unverified "
+                         "and no replacement was entered. Run `asanagi repair` or set "
+                         "ASANAGI_UPSTREAMS.")
     normalized = _normalize_base_url(url)
     if not normalized or _is_legacy_local(normalized):
         raise ValueError("Upstream must be an authorized provider base URL ending in /v1; "
-                         "the legacy local gateway ports 8123/8125 cannot be used as upstream.")
+                         "legacy local ports 8080/8085/8123/8125 cannot be used as upstream.")
     error = probe_upstream(normalized)
     if error:
         raise ValueError(f"That upstream is unreachable ({error}). "
                          "Check the URL/network and run asanagi again.")
-    model = model_env or _prompt_line("Model ID supported by that provider: ")
+    # Preserve a previously configured model ID when it is not a legacy
+    # free-tier name, so migration does not force re-typing it.
+    model_hint = ""
+    for hint in ([saved] if saved else []) + legacy:
+        name = (hint or {}).get("model") or ""
+        if name and not name.endswith("-free"):
+            model_hint = name
+            break
+    model = model_env or model_hint or _prompt_line("Model ID supported by that provider: ")
+    if model_hint and not model_env:
+        print(f"Asanagi: keeping configured model '{model}'.", file=sys.stderr)
+    key_hint = None
+    for hint in ([saved] if saved else []) + legacy:
+        if (hint or {}).get("key_env"):
+            key_hint = hint["key_env"]
+            break
     candidate = {"provider_id": provider_id, "url": normalized, "model": model,
-                 "models": [model], "key_env": None, "ask_key": True, "source": "one-time prompt"}
+                 "models": [model], "key_env": key_hint, "ask_key": True,
+                 "source": "one-time prompt"}
     entry = _ensure_key(candidate)
     save_persistent_config(candidate)
     return json.dumps([entry]), model, provider_id, [model]
+
+
+def _state_dir():
+    override = os.environ.get("ASANAGI_STATE_DIR", "")
+    if override:
+        return override
+    xdg = os.environ.get("XDG_STATE_HOME", "")
+    base = xdg or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "asanagi")
+
+
+def find_opencode_cli():
+    """Prefer the musl CLI installed by original mode, else PATH opencode."""
+    explicit = os.environ.get("ASANAGI_OPENCODE_CLI", "")
+    if explicit and os.access(explicit, os.X_OK):
+        return explicit
+    saved = load_saved_raw() or {}
+    candidates = [saved.get("cli_path"),
+                  os.path.join(os.path.expanduser("~"), ".local", "share",
+                               "asanagi", "cli", "opencode")]
+    prefix = os.environ.get("PREFIX", "")
+    if prefix:
+        candidates.append(os.path.join(prefix, "libexec", "asanagi",
+                                       "asanagi-v2-musl.bin"))
+    for path in candidates:
+        if isinstance(path, str) and path and os.access(path, os.X_OK):
+            return path
+    return shutil.which("opencode")
+
+
+def _classify_url(url):
+    normalized = _normalize_base_url(url or "")
+    if not normalized:
+        return "invalid"
+    if _is_legacy_local(normalized):
+        return f"legacy ({LEGACY_PORT_NAMES.get(_url_port(normalized), 'local listener')})"
+    if _is_loopback(normalized):
+        return "local model server (verified)" if _loopback_candidate_ok(
+            {"url": normalized}) else "local endpoint (unverified/dead)"
+    return "authorized upstream candidate"
+
+
+def run_repair(write=True):
+    """Diagnose ports/config and repair an invalid saved upstream (8085)."""
+    print(f"Asanagi Code v{VERSION} repair" if write else f"Asanagi Code v{VERSION} doctor")
+    print(f"Install mode: {install_mode() or 'not recorded (run the installer menu)'}")
+    print("Pipeline: OpenCode -> Asanagi local gateway (127.0.0.1:8123) -> authorized upstream")
+    for port in (8123, 8125, 8085, 8080):
+        health = probe_local_gateway(port) if port == 8123 else None
+        state = (f"authorized gateway v{health.get('version', '?')} listening"
+                 if health else "listening (not the authorized gateway)"
+                 if probe_tcp(port) else "not listening")
+        print(f"  127.0.0.1:{port} {LEGACY_PORT_NAMES[port]}: {state}")
+    saved = load_saved_raw()
+    path = asanagi_config_path()
+    repaired = False
+    if saved:
+        url = saved.get("upstream_url")
+        print(f"Saved Asanagi config: {path}")
+        print(f"  provider={saved.get('provider_id')} model={saved.get('model')} "
+              f"upstream={url} [{_classify_url(url)}]")
+        if url and _classify_url(url) != "authorized upstream candidate" and \
+                "verified" not in _classify_url(url):
+            if write:
+                backup = _backup_saved_config(path)
+                kept = {k: saved[k] for k in
+                        ("version", "provider_id", "model", "key_env", "install_mode",
+                         "cli_path") if k in saved}
+                kept.setdefault("version", 1)
+                directory = os.path.dirname(path)
+                if directory:
+                    os.makedirs(directory, mode=0o700, exist_ok=True)
+                fd, stage = tempfile.mkstemp(dir=directory or ".", prefix=".asanagi-config.")
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(kept, handle, indent=2)
+                    handle.write("\n")
+                os.chmod(stage, 0o600)
+                os.replace(stage, path)
+                repaired = True
+                print(f"  repaired: invalid saved upstream removed"
+                      f"{f' (backup: {backup})' if backup else ''}; provider/model/"
+                      "key reference/mode preserved. Next `asanagi serve` asks once "
+                      "for the authorized upstream, then saves it.")
+            else:
+                print("  problem: saved upstream is not usable; run `asanagi repair`.")
+    else:
+        print(f"Saved Asanagi config: none ({path})")
+    candidates, legacy = discover_opencode()
+    for record in candidates + legacy:
+        print(f"OpenCode provider '{record['provider_id']}': {record['url']} "
+              f"[{_classify_url(record['url'])}] model={record.get('model') or '?'}")
+    if not candidates and not legacy:
+        print("OpenCode providers: none discovered")
+    cli = find_opencode_cli()
+    print(f"OpenCode CLI: {cli or 'not found on PATH or in the musl install location'}")
+    print("Gateway availability is not inference availability: inference needs "
+          "the authorized upstream behind the gateway to answer.")
+    return 0
+
+
+def _gateway_key_file():
+    return os.path.join(_state_dir(), "gateway-key")
+
+
+def _read_or_create_gateway_key():
+    path = _gateway_key_file()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            key = handle.read().strip()
+        if len(key) >= 16:
+            return key
+    except OSError:
+        pass
+    key = secrets.token_urlsafe(32)
+    os.makedirs(_state_dir(), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(key + "\n")
+    return key
+
+
+def run_gateway_supervisor(action):
+    """Start/stop/status for the integrated local gateway on 8123."""
+    try:
+        port = int(os.environ.get("ASANAGI_LOCAL_GATEWAY_PORT", "8123"))
+    except ValueError:
+        raise ValueError("ASANAGI_LOCAL_GATEWAY_PORT must be a number.") from None
+    pid_path = os.path.join(_state_dir(), "gateway.pid")
+    if action == "status":
+        health = probe_local_gateway(port)
+        if health:
+            print(f"Asanagi gateway: listening on 127.0.0.1:{port} "
+                  f"(v{health.get('version', '?')}); inference depends on the upstream.")
+            return 0
+        print(f"Asanagi gateway: not listening on 127.0.0.1:{port}. "
+              "Start it with: asanagi gateway start")
+        return 1
+    if action == "stop":
+        try:
+            pid = int(open(pid_path, encoding="utf-8").read().strip())
+        except (OSError, ValueError):
+            print("Asanagi gateway: no recorded PID; nothing stopped.")
+            return 0
+        try:
+            os.kill(pid, 15)
+            print(f"Asanagi gateway: stop signal sent to PID {pid}.")
+        except ProcessLookupError:
+            print("Asanagi gateway: recorded process already gone.")
+        except PermissionError:
+            raise ValueError(f"Cannot stop PID {pid}: permission denied.") from None
+        try:
+            os.unlink(pid_path)
+        except OSError:
+            pass
+        return 0
+    if action == "restart":
+        run_gateway_supervisor("stop")
+        action = "start"
+    if action != "start":
+        raise ValueError("Usage: asanagi gateway start|stop|status|restart")
+    if probe_local_gateway(port):
+        print(f"Asanagi gateway: already listening on 127.0.0.1:{port}.")
+        return 0
+    if probe_tcp(port):
+        raise ValueError(f"Port {port} is held by another process (possibly the legacy "
+                         "gateway). Stop it first, or set ASANAGI_LOCAL_GATEWAY_PORT.")
+    spec, model, provider_id, _models = resolve_client_config()
+    key = _read_or_create_gateway_key()
+    os.makedirs(_state_dir(), mode=0o700, exist_ok=True)
+    log_path = os.path.join(_state_dir(), "gateway.log")
+    env = dict(os.environ)
+    env["ASANAGI_UPSTREAMS"] = spec
+    env["ASANAGI_GATEWAY_KEY"] = key
+    if install_mode():
+        env["ASANAGI_INSTALL_MODE"] = install_mode()
+    bundle = sys.argv[0] if sys.argv[0].endswith((".pyz", ".py")) else __file__
+    with open(log_path, "ab") as log:
+        proc = subprocess.Popen(
+            [sys.executable, bundle, "--port", str(port)],
+            env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+            start_new_session=True)
+    with open(pid_path, "w", encoding="utf-8") as handle:
+        handle.write(str(proc.pid) + "\n")
+    for _ in range(50):
+        if probe_local_gateway(port):
+            print(f"Asanagi gateway: listening on 127.0.0.1:{port} "
+                  f"(provider '{provider_id}', model {model}; PID {proc.pid}).")
+            print("OpenCode profile baseURL: "
+                  f"http://127.0.0.1:{port}/v1 with apiKey "
+                  "{env:ASANAGI_CLIENT_GATEWAY_KEY} exported from the state key file.")
+            return 0
+        if proc.poll() is not None:
+            break
+        threading.Event().wait(0.1)
+    raise ValueError(f"Gateway did not become healthy; see {log_path}.")
 
 
 def run_client(args):
@@ -709,12 +1056,20 @@ def run_client(args):
         print(f"Asanagi Code v{VERSION}")
         return 0
     if args in (["--help"], ["-h"]):
-        print("Usage: asanagi [serve | run PROMPT | OpenCode arguments]")
+        print("Usage: asanagi [serve | run PROMPT | repair | doctor | gateway start|stop|status|restart | OpenCode arguments]")
         print("Reuses ASANAGI_UPSTREAMS/ASANAGI_MODEL, saved Asanagi settings, or your existing OpenCode provider config; prompts once only if none is usable.")
+        print("repair: fix an invalid saved upstream (e.g. legacy 8085) and report ports/config.")
         return 0
-    cli = shutil.which("opencode")
+    if args[:1] == ["repair"]:
+        return run_repair(write=True)
+    if args[:1] == ["doctor"]:
+        return run_repair(write=False)
+    if args[:1] == ["gateway"]:
+        return run_gateway_supervisor(args[1] if len(args) > 1 else "status")
+    cli = find_opencode_cli()
     if not cli:
-        raise ValueError("OpenCode CLI not found on PATH. Install the official OpenCode CLI first.")
+        raise ValueError("OpenCode CLI not found. Run the installer menu option 1 "
+                         "(original musl installation) or install the official CLI.")
     # Diagnose local listeners; never forward to the legacy engine, and never
     # fight an already-running authorized gateway for its port.
     try:
@@ -728,10 +1083,12 @@ def run_client(args):
               f"already listening on 127.0.0.1:{local_port}; this session will use its own "
               "free loopback port instead of starting a conflicting duplicate.", file=sys.stderr)
     if probe_tcp(legacy_port):
-        print(f"Asanagi: legacy engine detected on 127.0.0.1:{legacy_port}; it is not used "
-              "by the authorized architecture and no requests are forwarded to it.",
-              file=sys.stderr)
+        print(f"Asanagi: note: legacy engine on 127.0.0.1:{legacy_port} is ignored "
+              "(details: asanagi doctor).", file=sys.stderr)
     spec, model, provider_id, models = resolve_client_config()
+    upstream_urls = ", ".join(item.get("url", "?") for item in json.loads(spec))
+    print(f"Asanagi: mode={install_mode() or 'authorized'} provider='{provider_id}' "
+          f"model={model} upstream={upstream_urls}", file=sys.stderr)
     if not re.fullmatch(MODEL_RE, model):
         raise ValueError("Set ASANAGI_MODEL to a model ID from the authorized provider.")
     port = int(os.environ.get("ASANAGI_CLIENT_GATEWAY_PORT", "0"))
