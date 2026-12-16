@@ -296,7 +296,8 @@ write_config(){
           "name": "[Asanagi] Nemotron 3.5 Super VL"
         },
         "subq-savant-1.4-free": {
-          "name": "[Asanagi] SubQ Savant 1.4"
+          "name": "[Asanagi] SubQ Savant 1.4",
+                                             "limit": { "context": 4194304, "output": 262144 }
         }
       }
     },
