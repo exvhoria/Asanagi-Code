@@ -5,6 +5,10 @@
 #  PRoot  : bash install.sh   (inside the distro; CLI-only, shares the Termux gateway)
 # ═══════════════════════════════════════════════════════════════
 set -u
+# PRoot shells do not export PREFIX, but the distro group files and the
+# bundled Termux runtime still live under this absolute path. Define it
+# before any use so `set -u` cannot abort the installer mid-way.
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 RED='\033[31m'; GREEN='\033[32m'; YELLOW='\033[33m'; CYAN='\033[36m'; NC='\033[0m'
 BOLD='\033[1m'; DIM='\033[2m'
 REPO="https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main"
