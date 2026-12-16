@@ -133,8 +133,8 @@ class TestInstaller(unittest.TestCase):
             run = lambda path: subprocess.run(["bash", str(path)], env=env, capture_output=True, timeout=15)
             installed = run(ROOT / "install.sh")
             self.assertEqual(installed.returncode, 0)
-            self.assertIn("ASANAGI CODE installer v0.2.0", installed.stdout.decode())
-            self.assertIn("Installing V0.2.0", installed.stdout.decode())
+            self.assertIn("ASANAGI CODE installer v0.3.0", installed.stdout.decode())
+            self.assertIn("Installing V0.3.0", installed.stdout.decode())
             self.assertIn("Patch for:", installed.stdout.decode())
             binary = dest / "asanagi-gateway.pyz"
             first = binary.read_bytes()
@@ -142,8 +142,8 @@ class TestInstaller(unittest.TestCase):
             repeat = run(ROOT / "install.sh")
             self.assertEqual(repeat.returncode, 0)
             self.assertIn(b"Already installed", repeat.stdout)
-            self.assertIn(b"Installing V0.2.0", repeat.stdout)
-            self.assertEqual(subprocess.check_output(["python3", str(binary), "--version"]), b"0.2.0\n")
+            self.assertIn(b"Installing V0.3.0", repeat.stdout)
+            self.assertEqual(subprocess.check_output(["python3", str(binary), "--version"]), b"0.3.0\n")
             self.assertEqual(binary.stat().st_ino, inode)
             shutil.copy(ROOT / "install.sh", work / "install.sh")
             changed = work / "gateway/authorized/__main__.py"
@@ -156,7 +156,56 @@ class TestInstaller(unittest.TestCase):
             self.assertNotEqual(run(work / "install.sh").returncode, 0)
             self.assertEqual(binary.read_bytes(), updated)
             self.assertEqual(config.read_text(), '{"existing":"preserve"}')
-            self.assertEqual(sorted(p.name for p in dest.iterdir()), ["asanagi-gateway.pyz"])
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), ["asanagi", "asanagi-gateway.pyz"])
+
+
+    def test_migrates_old_launcher_and_runs_serve_with_scoped_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            dest = work / "bin"
+            dest.mkdir()
+            launcher = dest / "asanagi"
+            old = "#!/bin/bash\n# Asanagi Code — PRoot launcher\nfi\n"
+            launcher.write_text(old)
+            opencode = dest / "opencode"
+            opencode.write_text("""#!/usr/bin/env python3
+import json, os, sys, urllib.request
+assert sys.argv[1:] == ['serve', '--hostname', '127.0.0.1']
+assert 'TEST_UPSTREAM_KEY' not in os.environ
+with open(os.environ['OPENCODE_CONFIG']) as f:
+    profile = json.load(f)
+assert profile['model'] == 'asanagi-authorized/model-fixture'
+base = profile['providers']['asanagi-authorized']['settings']['baseURL']
+with urllib.request.urlopen(base.removesuffix('/v1') + '/healthz', timeout=2) as r:
+    assert json.load(r)['inference_verified'] is False
+print('serve fixture reached the live session gateway')
+""")
+            opencode.chmod(0o700)
+            env = {**os.environ, "HOME": str(work), "ASANAGI_INSTALL_DIR": str(dest),
+                   "PATH": str(dest) + os.pathsep + os.environ["PATH"],
+                   "ASANAGI_MODEL": "model-fixture", "ASANAGI_CLIENT_GATEWAY_PORT": "0",
+                   "ASANAGI_UPSTREAMS": '[{"url":"https://authorized.example/v1","key_env":"TEST_UPSTREAM_KEY"}]',
+                   "TEST_UPSTREAM_KEY": "synthetic-key"}
+            install = lambda: subprocess.run(["bash", str(ROOT / "install.sh")], env=env,
+                                              capture_output=True, timeout=15)
+            self.assertEqual(install().returncode, 0)
+            self.assertEqual([p.read_text() for p in dest.glob("asanagi.legacy.*")], [old])
+            self.assertEqual(install().returncode, 0)
+            self.assertEqual(len(list(dest.glob("asanagi.legacy.*"))), 1)
+            result = subprocess.run([str(launcher), "serve"], env=env, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"serve fixture reached the live session gateway", result.stdout)
+
+    def test_unrecognized_launcher_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory)
+            launcher = dest / "asanagi"
+            launcher.write_text("unrelated launcher")
+            result = subprocess.run(["bash", str(ROOT / "install.sh")], timeout=10, capture_output=True,
+                                    env={**os.environ, "ASANAGI_INSTALL_DIR": str(dest)})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(launcher.read_text(), "unrelated launcher")
+            self.assertFalse((dest / "asanagi-gateway.pyz").exists())
 
 
 if __name__ == "__main__":

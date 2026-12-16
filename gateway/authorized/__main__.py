@@ -1,13 +1,19 @@
 """Loopback gateway for user-configured, authorized OpenAI-compatible APIs."""
 import argparse
+import getpass
 import hmac
 import http.client
 import json
 import os
 import re
+import secrets
+import shutil
 import socket
 import ssl
+import subprocess
 import sys
+import tempfile
+import warnings
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -15,8 +21,8 @@ from urllib.parse import urlsplit
 ROUTES = {"/v1/models": "GET", "/v1/chat/completions": "POST"}
 MAX_BODY = 8 * 1024 * 1024
 MAX_UPSTREAMS = 3
-VERSION = "0.2.0"
-PATCH_SUMMARY = "Installer version and patch summary; authorized upstream fallback."
+VERSION = "0.3.0"
+PATCH_SUMMARY = "One-step install; replaces the broken PRoot launcher with authorized OpenCode startup."
 
 
 def upstreams(spec, gateway_port):
@@ -189,7 +195,93 @@ class Handler(BaseHTTPRequestHandler):
         return self.local(503, {"error": "no authorized upstream connection", "failures": failures})
 
 
+def run_client(args):
+    """Run an existing OpenCode client with a private per-run provider profile."""
+    if args in (["--version"], ["-v"]):
+        print(f"Asanagi Code v{VERSION}")
+        return 0
+    if args in (["--help"], ["-h"]):
+        print("Usage: asanagi [serve | run PROMPT | OpenCode arguments]")
+        print("Configure ASANAGI_UPSTREAMS and ASANAGI_MODEL, or enter them at the terminal prompt.")
+        return 0
+    cli = shutil.which("opencode")
+    if not cli:
+        raise ValueError("OpenCode CLI not found on PATH. Install the official OpenCode CLI first.")
+    model = os.environ.get("ASANAGI_MODEL", "")
+    spec = os.environ.get("ASANAGI_UPSTREAMS", "")
+    if not spec:
+        if not sys.stdin.isatty():
+            raise ValueError("Set ASANAGI_UPSTREAMS and ASANAGI_MODEL for noninteractive startup.")
+        url = input("Authorized OpenAI-compatible base URL (ending in /v1): ").strip()
+        local = urlsplit(url).hostname in ("127.0.0.1", "::1")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                key = getpass.getpass("Provider API key" + (" (optional for loopback)" if local else "") + ": ")
+            except getpass.GetPassWarning as exc:
+                raise ValueError("No private terminal prompt available; use an environment variable instead.") from exc
+        if key:
+            os.environ["ASANAGI_INTERACTIVE_PROVIDER_KEY"] = key
+        spec = json.dumps([{"url": url, **({"key_env": "ASANAGI_INTERACTIVE_PROVIDER_KEY"} if key else {})}])
+    if not model and sys.stdin.isatty():
+        model = input("Model ID supported by that provider: ").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,200}", model):
+        raise ValueError("Set ASANAGI_MODEL to a model ID from the authorized provider.")
+    port = int(os.environ.get("ASANAGI_CLIENT_GATEWAY_PORT", "0"))
+    if not 0 <= port <= 65535:
+        raise ValueError("ASANAGI_CLIENT_GATEWAY_PORT must be between 0 and 65535.")
+    key = secrets.token_urlsafe(32)
+    entries = upstreams(spec, port)
+    with Gateway(("127.0.0.1", port), key, entries) as gateway:
+        if any(u.hostname in ("127.0.0.1", "::1") and u.port == gateway.server_port
+               for u, _ in entries):
+            raise ValueError("The gateway cannot use itself as an upstream.")
+        with tempfile.TemporaryDirectory(prefix="asanagi-client-") as temp:
+            profile = os.path.join(temp, "opencode.json")
+            with open(profile, "w", encoding="utf-8") as file:
+                json.dump({
+                    "model": "asanagi-authorized/" + model,
+                    "providers": {"asanagi-authorized": {
+                        "package": "@opencode/ai/providers/openai-compatible",
+                        "settings": {"baseURL": f"http://127.0.0.1:{gateway.server_port}/v1",
+                                     "apiKey": "{env:ASANAGI_CLIENT_GATEWAY_KEY}"},
+                        "models": {model: {}}}},
+                }, file)
+            env = dict(os.environ)
+            # Only the gateway process needs the upstream secrets.
+            removed = {item.get("key_env") for item in json.loads(spec)}
+            for name in removed | {"ASANAGI_UPSTREAMS", "ASANAGI_GATEWAY_KEY",
+                                   "ASANAGI_INTERACTIVE_PROVIDER_KEY", "OPENCODE_CONFIG_CONTENT"}:
+                if name:
+                    env.pop(name, None)
+            env["ASANAGI_CLIENT_GATEWAY_KEY"] = key
+            env["OPENCODE_CONFIG"] = profile
+            worker = threading.Thread(target=gateway.serve_forever, kwargs={"poll_interval": 0.1})
+            worker.start()
+            try:
+                command = [cli, *args]
+                cwd = os.getcwd()
+                if args and args[0] == "serve":
+                    if not any(arg == "--hostname" or arg.startswith("--hostname=") for arg in args):
+                        command.extend(["--hostname", "127.0.0.1"])
+                    if "/storage/" in cwd:
+                        cwd = os.path.expanduser("~")
+                print(f"Asanagi Code v{VERSION} · authorized gateway on 127.0.0.1:{gateway.server_port}", flush=True)
+                return subprocess.run(command, env=env, cwd=cwd).returncode
+            finally:
+                gateway.shutdown()
+                worker.join()
+
+
 def main():
+    if sys.argv[1:2] == ["--client"]:
+        try:
+            sys.exit(run_client(sys.argv[2:]))
+        except (KeyboardInterrupt, EOFError):
+            sys.exit(130)
+        except (OSError, ValueError) as exc:
+            print(f"Asanagi startup failed: {exc}", file=sys.stderr)
+            sys.exit(1)
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--patch-summary", action="version", version=PATCH_SUMMARY)

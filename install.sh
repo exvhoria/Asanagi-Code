@@ -5,11 +5,15 @@ umask 077
 die() { printf '%s\n' "$*" >&2; exit 1; }
 command -v python3 >/dev/null || die 'Python 3.10+ required. Termux: pkg install python. Ubuntu: apt install python3.'
 python3 -c 'import sys, ssl, zipapp; sys.exit(sys.version_info < (3, 10))' || die 'Python 3.10+ with SSL and zipapp required.'
-src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-.}")" && pwd)"
+src=''
+if [[ -f "${BASH_SOURCE[0]:-}" ]]; then
+    src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+fi
 scratch=''
 stage=''
-trap '[[ -z "$scratch" ]] || rm -rf -- "$scratch"; [[ -z "$stage" ]] || rm -f -- "$stage"' EXIT
-if [[ ! -f "$src/gateway/authorized/__main__.py" ]]; then
+launcher_stage=''
+trap '[[ -z "$scratch" ]] || rm -rf -- "$scratch"; [[ -z "$stage" ]] || rm -f -- "$stage"; [[ -z "$launcher_stage" ]] || rm -f -- "$launcher_stage"' EXIT
+if [[ -z "$src" || ! -f "$src/gateway/authorized/__main__.py" ]]; then
     command -v git >/dev/null || die 'Git required to fetch source; or run bash install.sh from a checkout.'
     scratch="$(mktemp -d)"
     git clone --quiet --depth 1 --branch "${ASANAGI_INSTALL_REF:-main}" https://github.com/exvhoria/Asanagi-Code.git "$scratch/src" || die 'Could not fetch requested release branch.'
@@ -21,12 +25,38 @@ mkdir -p -- "$dest"
 target="$dest/asanagi-gateway.pyz"
 [[ ! -L "$target" ]] || die 'Refusing to replace symlink at installation target.'
 [[ ! -e "$target" || -f "$target" ]] || die 'Installation target is not a regular file.'
+launcher="$dest/asanagi"
+[[ ! -L "$launcher" ]] || die 'Refusing to replace a symlink at the Asanagi launcher path.'
+if [[ -e "$launcher" ]]; then
+    [[ -f "$launcher" ]] || die 'The Asanagi launcher path is not a regular file.'
+    grep -Fq '# Managed by Asanagi authorized gateway' "$launcher" ||
+        grep -Fq '# Asanagi Code — PRoot launcher' "$launcher" ||
+        die 'Existing launcher is not recognized; move it or use ASANAGI_INSTALL_DIR.'
+fi
+launcher_stage="$(mktemp "$dest/.asanagi-launcher.XXXXXXXX")"
+cat > "$launcher_stage" <<'LAUNCHER'
+#!/usr/bin/env bash
+# Managed by Asanagi authorized gateway
+set -euo pipefail
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+exec python3 "$here/asanagi-gateway.pyz" --client "$@"
+LAUNCHER
+chmod 700 "$launcher_stage"
+bash -n "$launcher_stage"
 stage="$(mktemp "$dest/.asanagi-gateway.XXXXXXXX")"
 python3 -m zipapp "$src/gateway/authorized" -o "$stage" || die 'Bundle build failed; previous installation untouched.'
 version="$(python3 "$stage" --version)" || die 'Could not read bundle version; previous installation untouched.'
 patch_summary="$(python3 "$stage" --patch-summary)" || die 'Could not read bundle patch summary; previous installation untouched.'
 printf '  ✦ ASANAGI CODE installer v%s\n  ✔ Installing V%s\n  ✔ Patch for: %s\n' "$version" "$version" "$patch_summary"
 python3 "$stage" --self-test || die 'Gateway startup test failed; previous installation untouched.'
+if [[ -f "$launcher" ]] && ! grep -Fq '# Managed by Asanagi authorized gateway' "$launcher"; then
+    backup="$(mktemp "$dest/asanagi.legacy.XXXXXXXX")"
+    if ! cp -p -- "$launcher" "$backup"; then
+        rm -f -- "$backup"
+        die 'Could not back up the old launcher; nothing replaced.'
+    fi
+    printf 'Legacy launcher backed up: %s\n' "$backup"
+fi
 if [[ -f "$target" ]] && cmp -s -- "$stage" "$target"; then
     printf 'Already installed: %s\n' "$target"
 else
@@ -34,4 +64,8 @@ else
     printf 'Installed: %s\n' "$target"
 fi
 printf 'Existing OpenCode profiles and credentials were not modified.\n'
-printf 'Configure authorized upstreams before running the gateway in the foreground.\n'
+if [[ ! -f "$launcher" ]] || ! cmp -s -- "$launcher_stage" "$launcher"; then
+    python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$launcher_stage" "$launcher"
+fi
+printf 'Done. Run: %s serve\n' "$launcher"
+printf 'The launcher uses an existing OpenCode CLI and prompts for an authorized provider when needed.\n'

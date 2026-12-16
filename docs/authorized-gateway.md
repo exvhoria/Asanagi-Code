@@ -7,7 +7,23 @@ Use Python 3.10+ with SSL, Bash, and Git. In native Termux the packages are
 with the account's normal package-install privileges. No Python packages,
 compiled gateway binaries, proxy pools, or paid dependencies are installed.
 
-From a checkout of the repair branch:
+For new installs and updates, use the main installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main/install.sh | bash
+"$HOME/.local/bin/asanagi" serve
+```
+
+This requires the existing official `opencode` executable on PATH. The launcher
+asks for the authorized provider base URL, its API key (hidden, not stored), and
+the model ID. It starts a private loopback gateway for that OpenCode process
+and removes the temporary provider profile on exit. The OpenCode server binds
+to loopback unless you explicitly supply a different hostname. In Android shared
+storage, `serve` uses your real home directory to avoid the legacy PRoot path issue.
+For repeat runs without prompts, set `ASANAGI_UPSTREAMS` and `ASANAGI_MODEL`
+in your shell; the upstream keys stay in the gateway process.
+
+To install from a checkout, or check startup separately:
 
 ```sh
 bash install.sh
@@ -18,8 +34,7 @@ The banner shows the Asanagi gateway release and patch summary on every run,
 including reinstalls. This is not the upstream OpenCode version. To check an
 installed bundle, run `python3 "$HOME/.local/bin/asanagi-gateway.pyz" --version`.
 
-Same commands for an update, after updating the checkout with
-`git pull --ff-only` on the repair branch. Prefer reviewing the checkout to
+For a checkout update, run `git pull --ff-only` then the same commands. Prefer reviewing the checkout to
 running a download piped into Bash. The installer builds a single staged zipapp,
 starts an isolated loopback health probe, and replaces the executable atomically
 only if the probe passes. An unchanged bundle is not replaced. Config files,
@@ -28,12 +43,12 @@ relaunch this gateway after upgrading to load the new bundle.
 
 For migration, leave the legacy files unchanged. If its gateway already occupies
 8123, test the new gateway on 18123 with `--port 18123`; match the OpenCode
-base URL to that port. The new architecture has no internal listener on 8125.
+base URL to that port. The new architecture has no internal listener on 8125. The built-in launcher chooses an available loopback port, so the old 8123 listener does not conflict.
 Run the gateway natively in Termux where possible; if running the client in
 proot, verify it can reach that loopback listener before changing the client.
-Do not run the legacy launcher for this profile.
+The installer recognizes and backs up the old PRoot launcher (including the malformed `fi` variant). An unrelated executable or a symlink is never overwritten.
 
-## Configure and start
+## Manual configuration (optional)
 
 Run in Bash. Replace the example provider URL with a documented compatible base
 URL, not a chat-completions URL. Only add a second endpoint if you are authorized
