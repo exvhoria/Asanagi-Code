@@ -47,21 +47,22 @@ while true; do
         # Only repair states that actually break serving: a dead listener or
         # unhealthy egress/DNS. WARP-only unavailability still serves via the
         # direct fallback, and repairing would cause an avoidable outage.
-        repairable=0
+        # A dead listener or broken DNS needs a restart. Quota exhaustion
+        # (no_healthy_proxies from 429) does NOT: a restart only causes an
+        # outage and burns exits faster, so it waits 30 minutes first.
+        limit=3
         if [ -z "$H" ]; then
-            repairable=1
-        elif printf '%s' "$issues" | grep -qE 'no_healthy_proxies|no_healthy_shared_proxies|model_catalog_stale'; then
-            repairable=1
-        fi
-        if [ "$repairable" -eq 0 ]; then
+            limit=2
+        elif printf '%s' "$issues" | grep -q 'model_catalog_stale'; then
+            limit=3
+        elif printf '%s' "$issues" | grep -qE 'no_healthy_proxies|no_healthy_shared_proxies'; then
+            limit=30
+        else
             fail=0
             sleep 60 9>&-
             continue
         fi
         fail=$((fail + 1))
-        # A dead listener needs a faster response than a stale catalog.
-        limit=3
-        [ -z "$H" ] && limit=2
         say "bad health ${fail}/${limit}: ${issues:-unreachable}"
         if [ "$fail" -ge "$limit" ]; then
             if [ "$cool" -gt 0 ]; then
