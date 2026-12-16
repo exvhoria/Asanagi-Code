@@ -31,9 +31,9 @@ while true; do
     elif [ "$HB" -lt 1000000000 ] || [ "$AGE" -gt 420 ]; then
         say "supervisor stale age=${AGE}s -> restart"
         for p in $PIDS; do kill -TERM "$p" 2>/dev/null; done
-        sleep 3
+        sleep 3 8>&-
         for p in $PIDS; do kill -KILL "$p" 2>/dev/null; done
         start_supervisor
     fi
-    sleep 60
+    sleep 60 8>&-
 done

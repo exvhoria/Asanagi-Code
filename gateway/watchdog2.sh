@@ -30,7 +30,7 @@ while true; do
         if [ "$MISS" -ge 2 ]; then
             say "watchdog tanpa heartbeat -> kill + start ulang"
             pkill -f '\.opencode-proxy/watchdog\.sh' 2>/dev/null
-            sleep 2
+            sleep 2 8>&-
             start_wd
             MISS=0
         fi
@@ -41,7 +41,7 @@ while true; do
     if [ "$AGE" -gt 720 ]; then
         say "watchdog STUCK (heartbeat $AGE s) -> kill + start ulang"
         pkill -f '\.opencode-proxy/watchdog\.sh' 2>/dev/null
-        sleep 2
+        sleep 2 8>&-
         start_wd
     fi
 done

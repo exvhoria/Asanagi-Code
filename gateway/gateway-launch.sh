@@ -6,11 +6,33 @@ set -u
 GW=/data/data/com.termux/files/home/.opencode-proxy
 BIN="$GW/bin/opencode2api"
 
-# Native Termux has no writable /etc/resolv.conf and no pinned /etc/hosts, so
-# Go's pure resolver falls back to [::1]:53. Re-exec inside the Ubuntu proot,
-# where both files are readable and pinned, before doing anything else.
-if [ ! -e /run/systemd/resolve/stub-resolv.conf ] && command -v proot-distro >/dev/null 2>&1; then
-    exec proot-distro login ubuntu -- bash "$0" "$@" 9>&-
+# Native Termux has no readable /etc/resolv.conf, so Go's pure resolver falls
+# back to [::1]:53. Run the gateway inside the Ubuntu proot instead -- but keep
+# that proot session alive as the gateway's parent: proot --kill-on-exit would
+# otherwise kill a detached gateway as soon as the wrapper exits.
+if [ "${ASANAGI_PROOT_CHILD:-0}" != "1" ] && [ ! -e /run/systemd/resolve/stub-resolv.conf ] \
+   && command -v proot-distro >/dev/null 2>&1; then
+    case "${1:-start}" in
+        start)
+            if curl --noproxy '*' -fsS --max-time 4 "$API/healthz" 2>/dev/null \
+               | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then
+                exit 0
+            fi
+            setsid nohup env ASANAGI_PROOT_CHILD=1 proot-distro login ubuntu -- \
+                bash "$0" start 9>&- </dev/null >> "$LAUNCH_LOG" 2>&1 &
+            for _ in $(seq 1 90); do
+                if curl --noproxy '*' -fsS --max-time 4 "$API/healthz" 2>/dev/null \
+                   | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then
+                    exit 0
+                fi
+                sleep 2
+            done
+            exit 1 ;;
+        stop)
+            proot-distro login ubuntu -- bash "$0" stop 9>&- || true
+            exit 0 ;;
+        *) exit 0 ;;
+    esac
 fi
 CFG="$GW/config.json"
 PID_FILE="$GW/proxy.pid"
@@ -202,7 +224,20 @@ if port_open; then
 fi
 stop_gateway || true
 
-if start_once "$ACTIVE_CFG"; then say "READY"; exit 0; fi
+keep_alive() {
+    # In the proot child session: stay alive as the gateway's parent so
+    # proot --kill-on-exit does not kill it. Exits when the gateway dies.
+    local pid
+    pid=$(cat "$PID_FILE" 2>/dev/null || true)
+    [ -n "$pid" ] || exit 0
+    say "keeping proot session alive for gateway pid=$pid"
+    while kill -0 "$pid" 2>/dev/null; do sleep 60; done
+}
+if start_once "$ACTIVE_CFG"; then
+    say "READY"
+    [ "${ASANAGI_PROOT_CHILD:-0}" = "1" ] && keep_alive
+    exit 0
+fi
 
 # WARP-init failure fallback WITHOUT touching config.json: use a temp copy.
 TMP_CFG="$GW/config.direct-runtime.json"

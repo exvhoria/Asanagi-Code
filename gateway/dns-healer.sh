@@ -15,6 +15,7 @@ say() { printf '[healer %s] %s\n' "$(date '+%F %T %Z')" "$*" >> "$LOG"; }
 say "start (pid $$)"
 fail=0
 cycle=0
+cool=0
 while true; do
     H=$(curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null || true)
     if printf '%s' "$H" | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then
@@ -51,16 +52,29 @@ while true; do
         [ -z "$H" ] && limit=2
         say "bad health ${fail}/${limit}: ${issues:-unreachable}"
         if [ "$fail" -ge "$limit" ]; then
+            if [ "$cool" -gt 0 ]; then
+                say "repair skipped (cooldown ${cool}s after a failed repair)"
+                fail=0
+                sleep 60 9>&-
+                continue
+            fi
             say "applying repair-gateway.sh"
-            bash "$GW/repair-gateway.sh" 9>&- >> "$LOG" 2>&1 \
-                && say "repair finished" || say "repair failed; retry next cycle"
+            if bash "$GW/repair-gateway.sh" 9>&- >> "$LOG" 2>&1; then
+                say "repair finished"
+                cool=0
+            else
+                # Never loop: back off exponentially after a failed repair.
+                cool=$(( cool == 0 ? 300 : cool * 2 ))
+                [ "$cool" -gt 1800 ] && cool=1800
+                say "repair failed; next repair allowed after ${cool}s"
+            fi
             fail=0
-            sleep 90
+            sleep 90 9>&-
             continue
         fi
     fi
     if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
         mv -f "$LOG" "$LOG.1"
     fi
-    sleep 60
+    sleep 60 9>&-
 done
