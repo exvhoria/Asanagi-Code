@@ -48,8 +48,36 @@ The desired egress method is stored in `~/.opencode-proxy/egress-method`;
 `gateway-launch.sh` writes runtime configs (`config.method-tor.json`,
 `config.method-direct.json`, `config.method-custom.json`) without touching
 `config.json`, restarts the engine when the method changes, and records the
-running method in `~/.opencode-proxy/egress-method.active`. Tor is started only
-for the auto and Tor-only methods.
+running method in `~/.opencode-proxy/egress-method.active`. Tor is started for
+the Tor-only method and for Auto when the Tor fallback feature is enabled.
+
+### Control WebUI + quota recovery
+
+Start `serve` with a local control panel:
+
+```bash
+asanagi serve --webui              # panel on 127.0.0.1:8126
+asanagi serve --webui=8127         # custom panel port
+asanagi webui                      # standalone panel (Ctrl-C to stop)
+```
+
+The panel binds to loopback only and can, while `serve` keeps running:
+
+- switch the gateway egress live: Auto, Tor-only, Direct-only, or Custom;
+- toggle `session_strip` (header re-mint), the WARP pool, Tor fallback,
+  auto-rotate, auto-resume, and auto-approve for resumed tools;
+- pick a recovery engine: **Switchback** (rotate once, then resume) or
+  **OpenCode Infinite** (probe fresh exits until the gateway really answers);
+- rotate the current exit now, clear client-side free-limit lockout rows, or
+  resume chats whose newest message is a terminal quota error.
+
+`serve --webui` owns only the panel it starts and stops that panel when `serve`
+exits; an already-running standalone panel is reused, not killed. The built-in
+engine admin UI remains on `127.0.0.1:8124` and is never replaced. Feature state
+lives in `~/.opencode-proxy/features.json`; changing `warp_pool` or
+`tor_fallback` restarts the gateway engine only, not the OpenCode server or old
+chats. “Unlimited” still means rotating free-tier egress plus session re-minting
+— upstream quotas can eventually be exhausted.
 
 ### Optional: test inside PRoot
 
@@ -183,8 +211,9 @@ SHA-256 checksums, download sources, and verification steps: [`SECURITY.md`](SEC
 ### Why is it unlimited?
 The opencode.ai free tier meters usage **per session id + egress**. This gateway:
 1. **Re-mints the session** automatically on 429 (fresh quota bucket) — engine built from [opencode2api PR #175](https://github.com/jasonxu114514/opencode2api/pull/175).
-2. **Rotates WARP egress** (Cloudflare WARP ipv4, pool of 6 exits (works even when the phone's WARP VPN app is on)).
-3. **Auto-heals accumulated state**: burned state files are wiped automatically by the watchdog.
+2. **Rotates WARP egress** (Cloudflare WARP IPv6 pool of 32 exits, 16 preloaded; works even when the phone's WARP VPN app is on).
+3. **Falls back to Tor/custom proxies** and can rotate/probe fresh exits through the optional recovery engines.
+4. **Auto-heals accumulated state** and clears client free-limit lockout rows without deleting chats.
 
 ## Repository Layout
 
@@ -197,6 +226,8 @@ The opencode.ai free tier meters usage **per session id + egress**. This gateway
 | `gateway/watchdog.sh` | 24/7 supervisor (auto-restart + 429-storm healing) |
 | `gateway/config.example.json` | Gateway config template (WARP + Tor/custom proxy fallback) |
 | `gateway/tor-manager.sh` | Tor fallback lifecycle (install/start/stop/health/NEWNYM) |
+| `gateway/quota_guard.py` | Quota recovery engine (wall detection, rotation, probe, lockout clearing, resume) |
+| `gateway/asanagi-webui.py` | Loopback control panel (`serve --webui` / `asanagi webui`) |
 | `gateway/opencode.example.jsonc` | OpenCode provider config (10 free models) |
 | `lattice/` | **Lattice** — standalone API service (same engine, separate install — for users without Asanagi Code) |
 | `discord-bot/` | Multipurpose Discord bot (NodeJS, 21+ commands, 223 passing tests) — built entirely by the AI through the gateway as a stress test |

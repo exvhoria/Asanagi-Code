@@ -18,6 +18,8 @@ Self-contained: stdlib only, no third-party deps.
 """
 
 import asyncio
+import json
+import os
 import signal
 import sys
 
@@ -25,12 +27,37 @@ LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8123
 TARGET_HOST = "127.0.0.1"
 TARGET_PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8125
+FEATURES_FILE = sys.argv[3] if len(sys.argv) > 3 else ""
 
 # Headers that pin the upstream per-session quota bucket.
 STRIP_HEADERS = {b"x-opencode-session", b"x-opencode-session-id", b"x-session-id"}
 
 MAX_HEADERS = 256 * 1024
 IDLE_TIMEOUT = 600
+
+_strip_state = {"mtime": None, "enabled": True}
+
+
+def strip_enabled() -> bool:
+    """Live toggle from features.json (missing/unreadable means enabled)."""
+    if not FEATURES_FILE:
+        return True
+    try:
+        mtime = os.stat(FEATURES_FILE).st_mtime_ns
+    except OSError:
+        return True
+    if _strip_state["mtime"] == mtime:
+        return bool(_strip_state["enabled"])
+    try:
+        with open(FEATURES_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        enabled = bool(data.get("session_strip", True)) if isinstance(data, dict) else True
+    except (OSError, ValueError):
+        enabled = True
+    _strip_state["mtime"] = mtime
+    _strip_state["enabled"] = enabled
+    log(f"strip-proxy: session_strip {'enabled' if enabled else 'disabled'}")
+    return enabled
 
 
 def log(msg: str) -> None:
@@ -75,7 +102,7 @@ async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
                 await client_writer.drain()
                 return
             name = line.split(b":", 1)[0].strip().lower()
-            if name in STRIP_HEADERS:
+            if name in STRIP_HEADERS and strip_enabled():
                 continue
             if name == b"content-length":
                 try:

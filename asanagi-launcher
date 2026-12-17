@@ -12,6 +12,7 @@
 #    [5] Dual Gateway       Gateway + OpenRouter bridge (:8085)
 #    [6] Direct             no gateway (opencode.json)
 #  Also: doctor | repair | repair-db [--purge-stuck] | update | kill | uninstall
+#  WebUI: asanagi serve --webui [--webui=PORT] | asanagi webui [--port PORT]
 #        -1 | -2 | -0
 #        --method gateway|tor|direct|custom|dual|off
 #  Rollback to the v1 stack: opencode-v1
@@ -59,6 +60,11 @@ BRIDGE_URL="http://127.0.0.1:8085"
 GW="$THOME/.opencode-proxy"
 GW_MANAGER="$GW/gateway-launch.sh"
 TOR_MANAGER="$GW/tor-manager.sh"
+WEBUI_SCRIPT="$GW/asanagi-webui.py"
+WEBUI_PORT="${ASANAGI_WEBUI_PORT:-8126}"
+WEBUI_MODE=0
+WEBUI_CHILD_PID=""
+WEBUI_SERVE_PID=""
 METHOD_FILE="$GW/egress-method"
 METHOD_ACTIVE_FILE="$GW/egress-method.active"
 PROXY_CLI="$THOME/.local/bin/opencode-proxy"
@@ -372,6 +378,16 @@ run_doctor() {
         echo -e "${YELLOW}STOPPED (auto-starts with Gateway)${NC}"
     fi
 
+    echo -n "[*] Control WebUI... "
+    local __wp
+    __wp=$(cat "$GW/webui.port" 2>/dev/null || true)
+    case "$__wp" in ''|*[!0-9]*) __wp="${ASANAGI_WEBUI_PORT:-8126}" ;; esac
+    if curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$__wp/healthz" >/dev/null 2>&1; then
+        echo -e "${GREEN}RUNNING (http://127.0.0.1:$__wp)${NC}"
+    else
+        echo -e "${YELLOW}STOPPED (run: asanagi serve --webui or asanagi webui)${NC}"
+    fi
+
     echo -n "[*] OpenRouter Bridge (127.0.0.1:8085)... "
     if curl --noproxy '*' -fsS --max-time 2 "$BRIDGE_URL/healthz" >/dev/null 2>&1; then
         echo -e "${GREEN}RUNNING${NC}"
@@ -602,6 +618,90 @@ ensure_bridge() {
     fi
 }
 
+# ---- control panel helpers -------------------------------------------------
+webui_script() {
+    [ -f "$WEBUI_SCRIPT" ] && { printf '%s\n' "$WEBUI_SCRIPT"; return 0; }
+    [ -f "$LIBEXEC/asanagi-webui.py" ] && { printf '%s\n' "$LIBEXEC/asanagi-webui.py"; return 0; }
+    return 1
+}
+webui_healthz() {
+    curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$1/healthz" >/dev/null 2>&1
+}
+run_webui_standalone() {
+    local port="$WEBUI_PORT" extra=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --port) port="${2:-}"; shift 2 2>/dev/null || shift ;;
+            --port=*) port="${1#*=}"; shift ;;
+            --webui-port) port="${2:-}"; shift 2 2>/dev/null || shift ;;
+            --webui) shift ;;
+            *) extra+=("$1"); shift ;;
+        esac
+    done
+    case "$port" in ''|*[!0-9]*) echo -e "${RED}[-] Invalid WebUI port: $port${NC}"; return 1 ;; esac
+    if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+        echo -e "${RED}[-] Invalid WebUI port: $port${NC}"; return 1
+    fi
+    local script
+    script=$(webui_script) || {
+        echo -e "${RED}[-] Control WebUI script missing: $WEBUI_SCRIPT${NC}"
+        echo -e "${DIM}    Run: asanagi repair${NC}"
+        return 1
+    }
+    exec python3 "$script" --port "$port" --gw "$GW" --db "$DB_FILE" \
+        --bin "$BIN" --home "$HOME" --env "$ENV_MODE" ${extra[@]+"${extra[@]}"}
+}
+start_webui_bg() {
+    local script="$1" port="${WEBUI_PORT:-8126}" actual="" cand old i
+    # Reuse a healthy panel and never take ownership of it.
+    for cand in "$port" "$(cat "$GW/webui.port" 2>/dev/null || true)"; do
+        case "$cand" in ''|*[!0-9]*) continue ;; esac
+        if webui_healthz "$cand"; then
+            echo -e "${GREEN}[+] Asanagi Control WebUI: http://127.0.0.1:${cand}${NC} ${DIM}(existing panel)${NC}"
+            return 0
+        fi
+    done
+    mkdir -p "$GW" 2>/dev/null || true
+    if [ -f "$GW/webui.pid" ]; then
+        old=$(cat "$GW/webui.pid" 2>/dev/null || true)
+        if [ -z "$old" ] || ! kill -0 "$old" 2>/dev/null; then
+            rm -f "$GW/webui.pid" "$GW/webui.port" 2>/dev/null || true
+        fi
+    fi
+    python3 "$script" --port "$port" --gw "$GW" --db "$DB_FILE" \
+        --bin "$BIN" --home "$HOME" --env "$ENV_MODE" </dev/null >>"$GW/webui.log" 2>&1 &
+    WEBUI_CHILD_PID=$!
+    for i in $(seq 1 20); do
+        if ! kill -0 "$WEBUI_CHILD_PID" 2>/dev/null; then break; fi
+        actual=$(cat "$GW/webui.port" 2>/dev/null || true)
+        case "$actual" in ''|*[!0-9]*) actual="" ;; esac
+        if [ -n "$actual" ] && webui_healthz "$actual"; then
+            echo -e "${GREEN}[+] Asanagi Control WebUI: http://127.0.0.1:${actual}${NC}"
+            echo -e "${DIM}    Toggle routes and features in the browser; stops when serve exits.${NC}"
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo -e "${YELLOW}[!] Control WebUI did not become ready; serve continues. Log: $GW/webui.log${NC}"
+    return 0
+}
+stop_webui_bg() {
+    [ -n "${WEBUI_CHILD_PID:-}" ] || return 0
+    local pid="$WEBUI_CHILD_PID"
+    kill -TERM "$pid" 2>/dev/null || true
+    for _ in 1 2 3 4 5; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.2
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    WEBUI_CHILD_PID=""
+}
+cleanup_webui_serve() {
+    [ -n "${WEBUI_SERVE_PID:-}" ] && kill -TERM "$WEBUI_SERVE_PID" 2>/dev/null || true
+    stop_webui_bg
+}
+
 # ---- command routing -------------------------------------------------------
 case "${1:-}" in
     doctor|--doctor)        run_doctor ;;
@@ -610,6 +710,7 @@ case "${1:-}" in
     update|upgrade|--update|--upgrade) update_asanagi; exit 0 ;;
     uninstall|--uninstall)  echo "Run the uninstaller: sh \"$(find_repo_dir || echo '/storage/emulated/0/Asanagi Code')/uninstall.sh\""; exit 0 ;;
     kill|--kill|kill-proxy) bash "$GW_MANAGER" stop 2>/dev/null || true; exit 0 ;;
+    webui)                  run_webui_standalone "${@:2}"; exit $? ;;
 esac
 
 # ---- mode selection --------------------------------------------------------
@@ -622,9 +723,32 @@ while [ $# -gt 0 ]; do
         -0|--direct) MODE="off"; shift ;;
         --mode|--method)
             MODE="${2:-gateway}"; shift 2 ;;
+        --webui)
+            WEBUI_MODE=1; shift
+            if [ $# -gt 0 ]; then
+                case "$1" in
+                    [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9]|[0-9][0-9][0-9][0-9][0-9])
+                        WEBUI_PORT="$1"; shift ;;
+                esac
+            fi ;;
+        --webui=*)
+            WEBUI_MODE=1; WEBUI_PORT="${1#*=}"; shift ;;
+        --webui-port)
+            WEBUI_MODE=1; WEBUI_PORT="${2:-$WEBUI_PORT}"; shift 2 ;;
         *) PASSTHROUGH+=("$1"); shift ;;
     esac
 done
+
+if [ "${WEBUI_MODE:-0}" = "1" ]; then
+    case "$WEBUI_PORT" in ''|*[!0-9]*) echo -e "${RED}[-] Invalid WebUI port: $WEBUI_PORT${NC}"; exit 1 ;; esac
+    if [ "$WEBUI_PORT" -lt 1 ] || [ "$WEBUI_PORT" -gt 65535 ]; then
+        echo -e "${RED}[-] Invalid WebUI port: $WEBUI_PORT${NC}"; exit 1
+    fi
+fi
+if [ "${WEBUI_MODE:-0}" = "1" ] && [ ${#PASSTHROUGH[@]} -eq 0 ]; then
+    run_webui_standalone
+    exit $?
+fi
 
 normalize_mode() {
     case "${1:-}" in
@@ -883,6 +1007,32 @@ fi
 
 # ---- run the TUI, then show the farewell screen after exit -----------------
 if [ ${#PASSTHROUGH[@]} -gt 0 ]; then
+    if [ "${WEBUI_MODE:-0}" = "1" ]; then
+        if [ "${PASSTHROUGH[0]:-}" = "serve" ]; then
+            __wscript=$(webui_script) || {
+                echo -e "${RED}[-] Control WebUI script missing: $WEBUI_SCRIPT${NC}"
+                echo -e "${DIM}    Continuing serve without WebUI; run 'asanagi repair' to restore it.${NC}"
+            }
+            if [ -n "${__wscript:-}" ]; then
+                start_webui_bg "$__wscript" || true
+                trap cleanup_webui_serve EXIT
+                trap 'exit 130' INT
+                trap 'exit 143' TERM
+                set +e
+                "$BIN" "${PASSTHROUGH[@]}" &
+                WEBUI_SERVE_PID=$!
+                wait "$WEBUI_SERVE_PID"
+                __RC=$?
+                set -e
+                WEBUI_SERVE_PID=""
+                stop_webui_bg
+                trap - EXIT INT TERM
+                exit "$__RC"
+            fi
+        else
+            echo -e "${YELLOW}[!] --webui is only used with 'serve'; ignoring for '${PASSTHROUGH[0]}'.${NC}"
+        fi
+    fi
     exec "$BIN" "${PASSTHROUGH[@]}"
 fi
 set +e

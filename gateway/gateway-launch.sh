@@ -3,7 +3,7 @@
 # One place for: resolver sanity, single-instance control, safe PID handling,
 # detached start, and health verification. Every other startup path calls this.
 set -u
-GW=/data/data/com.termux/files/home/.opencode-proxy
+GW="${ASANAGI_GW:-/data/data/com.termux/files/home/.opencode-proxy}"
 BIN="$GW/bin/opencode2api"
 CFG="$GW/config.json"
 PID_FILE="$GW/proxy.pid"
@@ -23,7 +23,39 @@ TOR_MANAGER="$GW/tor-manager.sh"
 TOR_CFG_MARK="$GW/tor-config-updated"
 METHOD_FILE="$GW/egress-method"
 METHOD_ACTIVE="$GW/egress-method.active"
+FEATURES="$GW/features.json"
+FEATURES_ACTIVE="$GW/features.active"
 TOR_PROXY_URL="socks5h://127.0.0.1:9050"
+
+feature_bool() {
+    local key="$1" default="$2" value=""
+    if [ -r "$FEATURES" ]; then
+        value=$(jq -r --arg k "$key" --argjson d "$default" \
+            'if type == "object" and has($k) then (.[$k] | tostring) else ($d | tostring) end' \
+            "$FEATURES" 2>/dev/null || true)
+    fi
+    case "${value:-$default}" in true|True|1) printf 'true\n' ;; *) printf 'false\n' ;; esac
+}
+
+feature_hash() {
+    if [ -r "$FEATURES" ]; then
+        jq -cS '{warp_pool:(.warp_pool // true),tor_fallback:(.tor_fallback // true)}' \
+            "$FEATURES" 2>/dev/null || printf 'default\n'
+    else
+        printf 'default\n'
+    fi
+}
+
+features_changed() {
+    local current active
+    current=$(feature_hash)
+    active=$(cat "$FEATURES_ACTIVE" 2>/dev/null || true)
+    [ -n "$current" ] && [ "$current" != "$active" ]
+}
+
+mark_features_active() {
+    feature_hash > "$FEATURES_ACTIVE" 2>/dev/null || true
+}
 
 desired_egress_method() {
     local m=""
@@ -55,21 +87,30 @@ if [ "${ASANAGI_PROOT_CHILD:-0}" != "1" ] && [ ! -e /run/systemd/resolve/stub-re
     case "${1:-start}" in
         start)
             # Only short-circuit when the running gateway already matches the
-            # requested egress method; otherwise re-enter PRoot to switch.
-            if gw_healthz && [ "$(active_egress_method)" = "$(desired_egress_method)" ]; then
+            # requested egress method and features; otherwise re-enter PRoot
+            # to switch or force a restart.
+            if gw_healthz && [ "$(active_egress_method)" = "$(desired_egress_method)" ] \
+               && ! features_changed && [ "${ASANAGI_FORCE_RESTART:-0}" != "1" ]; then
                 exit 0
             fi
-            setsid nohup env ASANAGI_PROOT_CHILD=1 proot-distro login ubuntu -- \
+            setsid nohup env ASANAGI_PROOT_CHILD=1 ASANAGI_GW="$GW" \
+                ASANAGI_FORCE_RESTART="${ASANAGI_FORCE_RESTART:-0}" \
+                proot-distro login ubuntu -- \
                 bash "$0" start 9>&- </dev/null >> "$LAUNCH_LOG" 2>&1 &
-            for _ in $(seq 1 90); do
-                if gw_healthz && [ "$(active_egress_method)" = "$(desired_egress_method)" ]; then
+            ORIG_PID=$(cat "$PID_FILE" 2>/dev/null || true)
+            for _ in $(seq 1 120); do
+                CUR_PID=$(cat "$PID_FILE" 2>/dev/null || true)
+                if gw_healthz && [ "$(active_egress_method)" = "$(desired_egress_method)" ] \
+                   && ! features_changed \
+                   && { [ "${ASANAGI_FORCE_RESTART:-0}" != "1" ] \
+                        || { [ -n "$CUR_PID" ] && [ "$CUR_PID" != "$ORIG_PID" ]; }; }; then
                     exit 0
                 fi
                 sleep 2
             done
             exit 1 ;;
         stop)
-            proot-distro login ubuntu -- bash "$0" stop 9>&- || true
+            proot-distro login ubuntu -- env ASANAGI_GW="$GW" bash "$0" stop 9>&- || true
             exit 0 ;;
         *) exit 0 ;;
     esac
@@ -83,9 +124,10 @@ say() { printf '[launch %s] %s\n' "$(date '+%F %T %Z')" "$*" >> "$LAUNCH_LOG"; }
 # itself is never modified here; the engine reads the method copy instead.
 write_method_config() {
     local kind="$1" out="$2"
-    python3 - "$CFG" "$out" "$kind" "$TOR_PROXY_URL" <<'PY'
+    python3 - "$CFG" "$out" "$kind" "$TOR_PROXY_URL" \
+        "$(feature_bool warp_pool true)" "$(feature_bool tor_fallback true)" <<'PY'
 import json, os, sys
-src, out, kind, tor_url = sys.argv[1:5]
+src, out, kind, tor_url, warp_pool, tor_fallback = sys.argv[1:7]
 try:
     c = json.load(open(src))
 except Exception as exc:
@@ -111,6 +153,20 @@ elif kind == 'custom':
         print('custom proxy method requires at least one custom proxy', file=sys.stderr)
         sys.exit(3)
     c['proxies'] = custom
+elif kind == 'auto':
+    warp['enabled'] = warp_pool == 'true'
+    if tor_fallback != 'true':
+        raw = c.get('proxies') if isinstance(c.get('proxies'), list) else []
+        proxies = [
+            p for p in raw
+            if isinstance(p, str) and p
+            and p not in (tor_url, 'socks5://127.0.0.1:9050')
+        ]
+        if not proxies:
+            proxies = ['direct']
+        c['proxies'] = proxies
+        if proxies == ['direct']:
+            warp['proxy_fallback'] = False
 else:
     print(f"unsupported egress method: {kind}", file=sys.stderr)
     sys.exit(2)
@@ -267,7 +323,7 @@ start_proxy() {
     strip_running && { say "strip proxy already running"; return 0; }
     [ -f "$STRIP" ] || { say "strip proxy missing: $STRIP"; return 1; }
     command -v python3 >/dev/null 2>&1 || { say "strip proxy: python3 not found"; return 1; }
-    setsid nohup python3 "$STRIP" "$LISTEN_PORT" "$ENGINE_PORT" </dev/null >> "$STRIP_LOG" 2>&1 9>&- &
+    setsid nohup python3 "$STRIP" "$LISTEN_PORT" "$ENGINE_PORT" "$FEATURES" </dev/null >> "$STRIP_LOG" 2>&1 9>&- &
     printf '%s\n' "$!" > "$STRIP_PID"
     say "started strip proxy pid=$! listen=$LISTEN_PORT engine=$ENGINE_PORT"
     for _ in $(seq 1 20); do
@@ -338,8 +394,9 @@ DESIRED_METHOD="$(desired_egress_method)"
 ACTIVE_METHOD="$(active_egress_method)"
 
 # Method-specific egress profiles: build a runtime copy of config.json with
-# warp.enabled=false and the proxies forced for the chosen method.
+# feature-aware overrides. config.json itself is never edited.
 ACTIVE_CFG="$CFG"
+AUTO_CFG="$CFG"
 case "$DESIRED_METHOD" in
     tor)
         if ! write_method_config tor "$GW/config.method-tor.json"; then
@@ -363,16 +420,30 @@ case "$DESIRED_METHOD" in
         ACTIVE_CFG="$GW/config.method-custom.json"
         say "egress method: custom proxies only" ;;
     *)
-        say "egress method: auto (WARP pool + Tor/custom fallback)" ;;
+        if ! write_method_config auto "$GW/config.method-auto.json"; then
+            say "FAILED: cannot write Auto egress config"
+            exit 1
+        fi
+        ACTIVE_CFG="$GW/config.method-auto.json"
+        AUTO_CFG="$ACTIVE_CFG"
+        if [ "$(feature_bool warp_pool true)" = "true" ]; then
+            say "egress method: auto (WARP pool + Tor/custom fallback)"
+        else
+            say "egress method: auto (WARP pool disabled by feature)"
+        fi ;;
 esac
 
 # openhop-style fallback: keep Tor ready so the engine can fall back from an
 # exhausted WARP pool to the explicitly enabled Tor SOCKS proxy. Tor is only
-# needed for the auto and tor-only egress methods.
-if [ "$DESIRED_METHOD" = "auto" ] || [ "$DESIRED_METHOD" = "tor" ]; then
-    if [ -f "$TOR_MANAGER" ]; then
-        bash "$TOR_MANAGER" start 2>&1 9>&- | while IFS= read -r line; do say "$line"; done
-    fi
+# needed for the tor-only method or auto with the Tor fallback feature enabled.
+START_TOR=0
+if [ "$DESIRED_METHOD" = "tor" ]; then
+    START_TOR=1
+elif [ "$DESIRED_METHOD" = "auto" ] && [ "$(feature_bool tor_fallback true)" = "true" ]; then
+    START_TOR=1
+fi
+if [ "$START_TOR" = "1" ] && [ -f "$TOR_MANAGER" ]; then
+    bash "$TOR_MANAGER" start 2>&1 9>&- | while IFS= read -r line; do say "$line"; done
 fi
 
 # Phone-level Cloudflare WARP VPN: do NOT run our own WARP pool on top of it.
@@ -385,7 +456,7 @@ if [ "$DESIRED_METHOD" = "auto" ]; then
     if printf '%s' "$TRACE" | grep -q '^warp=on'; then
         date +%s > "$GW/system-warp.active"
         ACTIVE_CFG="$GW/config.phone-warp.json"
-        python3 - "$CFG" "$ACTIVE_CFG" <<'PY'
+        python3 - "$AUTO_CFG" "$ACTIVE_CFG" <<'PY'
 import json, os, sys
 c = json.load(open(sys.argv[1]))
 c.setdefault('warp', {})['enabled'] = False
@@ -399,6 +470,10 @@ PY
     fi
 fi
 
+FEATURE_CHANGED=0
+features_changed && FEATURE_CHANGED=1
+FORCE_RESTART="${ASANAGI_FORCE_RESTART:-0}"
+
 METHOD_RESTARTED=0
 if healthy; then
     if [ "$ACTIVE_METHOD" != "$DESIRED_METHOD" ]; then
@@ -406,7 +481,13 @@ if healthy; then
         stop_gateway || true
         stop_proxy || true
         METHOD_RESTARTED=1
-    elif [ "$DESIRED_METHOD" = "auto" ] && [ -f "$TOR_CFG_MARK" ]; then
+    elif [ "$FEATURE_CHANGED" = "1" ] || [ "$FORCE_RESTART" = "1" ]; then
+        say "gateway restart requested (method=$DESIRED_METHOD, feature_changed=$FEATURE_CHANGED, forced=$FORCE_RESTART); applying"
+        stop_gateway || true
+        stop_proxy || true
+        METHOD_RESTARTED=1
+    elif [ "$DESIRED_METHOD" = "auto" ] && [ -f "$TOR_CFG_MARK" ] \
+         && [ "$(feature_bool tor_fallback true)" = "true" ]; then
         rm -f "$TOR_CFG_MARK"
         say "Tor fallback proxy newly added to config; restarting gateway to load it"
         stop_gateway || true
@@ -417,6 +498,7 @@ if healthy; then
         n=$(gw_pids | wc -l)
         if [ "$n" -le 1 ]; then
             printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+            mark_features_active
             say "already healthy (single instance, method=$DESIRED_METHOD)"
             exit 0
         fi
@@ -429,6 +511,7 @@ if healthy; then
             is_gw_pid "$p" && kill -KILL "$p" 2>/dev/null || true
         done
         printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+        mark_features_active
         exit 0
     fi
 fi
@@ -445,12 +528,19 @@ fi
 # when the running engine belongs to the requested egress method.
 if [ "$(active_egress_method)" = "$DESIRED_METHOD" ] \
    && engine_healthy && { ! strip_running || ! healthy; }; then
-    say "engine healthy but strip proxy down; reviving proxy"
-    stop_proxy || true
-    if start_proxy && healthy; then
-        printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
-        say "READY (strip proxy revived, method=$DESIRED_METHOD)"
-        exit 0
+    if [ "$FEATURE_CHANGED" = "1" ] || [ "$FORCE_RESTART" = "1" ]; then
+        say "engine healthy but restart requested (feature_changed=$FEATURE_CHANGED, forced=$FORCE_RESTART)"
+        stop_gateway || true
+        stop_proxy || true
+    else
+        say "engine healthy but strip proxy down; reviving proxy"
+        stop_proxy || true
+        if start_proxy && healthy; then
+            printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+            mark_features_active
+            say "READY (strip proxy revived, method=$DESIRED_METHOD)"
+            exit 0
+        fi
     fi
 fi
 
@@ -473,6 +563,7 @@ keep_alive() {
 }
 if start_once "$ACTIVE_CFG"; then
     printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+    mark_features_active
     say "READY (method=$DESIRED_METHOD)"
     rm -f "$TOR_CFG_MARK"
     [ "${ASANAGI_PROOT_CHILD:-0}" = "1" ] && keep_alive
@@ -483,7 +574,7 @@ fi
 # Only the auto method runs WARP; explicit methods already run with warp off.
 if [ "$DESIRED_METHOD" = "auto" ]; then
     TMP_CFG="$GW/config.direct-runtime.json"
-    if python3 - "$CFG" "$TMP_CFG" <<'PY'
+    if python3 - "$AUTO_CFG" "$TMP_CFG" <<'PY'
 import json, os, sys
 c = json.load(open(sys.argv[1]))
 c.setdefault('warp', {})['enabled'] = False
@@ -497,7 +588,9 @@ PY
             rm -f "$GW"/config.direct-[0-9]*.json 2>/dev/null || true
             rm -f "$TOR_CFG_MARK"
             printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+            mark_features_active
             say "READY (direct fallback)"
+            [ "${ASANAGI_PROOT_CHILD:-0}" = "1" ] && keep_alive
             exit 0
         fi
     fi

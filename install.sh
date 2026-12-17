@@ -238,6 +238,8 @@ if [ "$MODE" = "termux" ]; then
         dl "$REPO/gateway/gateway-launch.sh" "$GW/gateway-launch.sh"
         dl "$REPO/gateway/tor-manager.sh" "$GW/tor-manager.sh"
     dl "$REPO/gateway/egress-strip-proxy.py" "$GW/egress-strip-proxy.py"
+    dl "$REPO/gateway/quota_guard.py" "$GW/quota_guard.py"
+    dl "$REPO/gateway/asanagi-webui.py" "$GW/asanagi-webui.py"
         dl "$REPO/gateway/start-native.sh" "$GW/start-native.sh"
         dl "$REPO/gateway/start-gateway-auto.sh" "$GW/start-gateway-auto.sh"
         dl "$REPO/gateway/stop-native.sh" "$GW/stop-native.sh"
@@ -247,7 +249,8 @@ if [ "$MODE" = "termux" ]; then
         chmod +x "$BIN_DIR/opencode" "$BIN_DIR/opencode-proxy" "$GW/watchdog.sh" "$GW/watchdog2.sh" \
             "$GW/supervisor-keeper.sh" "$GW/repair-gateway.sh" "$GW/dns-healer.sh" \
         "$GW/gateway-launch.sh" "$GW/start-native.sh" "$GW/start-gateway-auto.sh" \
-        "$GW/stop-native.sh" "$LIBEXEC/sync-models.sh"
+        "$GW/stop-native.sh" "$LIBEXEC/sync-models.sh" \
+        "$GW/quota_guard.py" "$GW/asanagi-webui.py"
         chmod +x "$GW/tor-manager.sh"
         ln -sfn "$BIN_DIR/opencode" "$SYS_BIN/asanagi"
         # Stabilize the WARP egress pool: on a 429 storm the original watchdog

@@ -7,6 +7,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **Control WebUI (`asanagi serve --webui` / `asanagi webui`)**: a loopback-only
+  panel on `127.0.0.1:8126` (auto-shifts if busy; never uses the engine admin
+  ports 8124/8125) that can switch the live gateway egress method, toggle
+  features, rotate exits, clear client lockout rows, resume stuck chats, and
+  show gateway/Tor/model/DB activity. `serve --webui` starts an anchored panel,
+  reuses an existing healthy panel instead of killing it, and stops only the
+  panel it owns when `serve` exits. `--webui` is consumed by the launcher, so
+  `opencode serve` no longer rejects it. Added CSP/loopback Host+Origin checks.
+- **Quota recovery engines adapted from community projects** (portable logic
+  only; no Windows/Electron/v1 code copied): `gateway/quota_guard.py` detects
+  free-tier walls from `proxy.log`, rotates Auto→Tor or restarts WARP, rotates
+  Tor with exit-IP verification, clears `drafts.sqlite` lockout rows, and can
+  auto-resume chats whose newest message is a terminal quota error. Switchback
+  mode rotates once; OpenCode Infinite mode probes a fresh exit through the
+  gateway before declaring success and remembers burned Tor exits. State lives
+  in `~/.opencode-proxy/quota-guard-state.json`; feature state in
+  `features.json`. `asanagi doctor` reports the panel, and `install.sh` fetches
+  both new gateway files.
+- **Live feature toggles**: `session_strip`, `warp_pool`, `tor_fallback`,
+  `auto_rotate`, `auto_resume`, `auto_resume_auto_approve`, and
+  `recovery_engine` (`switchback|infinite|off`). The strip proxy reads
+  `session_strip` live; `gateway-launch.sh` generates a feature-aware Auto
+  config and force-restarts only when network features change. Tor is gated by
+  the Tor fallback feature for Auto.
 - **SQLite DB self-heal + opt-in quota-session cleanup** (adapted from
   `opencode-termux-unlimited` v2.0.5/v2.0.6): `asanagi-launcher` checks
   `~/.local/share/opencode/opencode.db` before launching. A zero-byte or
