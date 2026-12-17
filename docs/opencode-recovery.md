@@ -14,7 +14,10 @@ python3 scripts/check-local-gateway.py
 ```
 
 Gateway authorized standalone memakai port 8123 secara default; launcher
-`asanagi serve` memilih port loopback bebas sendiri. Port 8125 adalah engine
+`asanagi serve` memilih port loopback bebas saat memakai gateway. Bila
+belum ada upstream yang siap, OpenCode jalan langsung tanpa pertanyaan
+setup. Untuk wajib lewat gateway dan mengatur upstream, gunakan
+`asanagi serve --gateway`. Port 8125 adalah engine
 legacy dan tidak dipakai arsitektur authorized. Untuk port yang berbeda,
 berikan argumen port, misalnya `python3 scripts/check-local-gateway.py 8123`.
 
@@ -159,7 +162,7 @@ Termux sebelum mengubah profil klien; kegagalan di sini biasanya
 
 ## Update ke v0.3.3 dan repair kasus 8085 (Termux)
 
-Bila `asanagi serve` melaporkan upstream `http://127.0.0.1:8085/v1`
+Bila `asanagi serve --gateway` melaporkan upstream `http://127.0.0.1:8085/v1`
 unreachable: 8085 adalah OpenRouter Bridge legacy v2.0, bukan upstream sah,
 dan discovery v0.3.2 salah memilihnya. Update lalu repair:
 

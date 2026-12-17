@@ -65,14 +65,20 @@ Discovery now classifies every known legacy loopback listener — 8080
 loopback endpoints qualify only when `GET /v1/models` identifies a healthy
 local model server, or with `ASANAGI_ALLOW_LOOPBACK_UPSTREAM=1` for a local
 server you operate. If a saved config already contains an invalid legacy
-upstream, `asanagi repair` (or installer menu Repair, or the next `serve`
+upstream, `asanagi repair` (or installer menu Repair, or the next `serve --gateway`
 migration) backs it up and removes only the bad upstream, preserving
 provider/model/key reference/mode. `asanagi doctor` is the read-only report.
 
 ### Existing-configuration discovery (v0.3.2)
 
-`asanagi serve`/`run` resolves its provider in this order and does not ask for
-a URL when a usable configuration already exists:
+Since v0.3.5, `asanagi serve` never asks for upstream details. If a ready
+provider is not available, the launcher starts OpenCode directly with its
+existing configuration, reports that Asanagi's gateway is not used, and does
+not rewrite the user's provider settings. To require the gateway and enable
+interactive setup, use `asanagi serve --gateway`.
+
+When routing through the gateway, the launcher resolves its provider in
+this order:
 
 1. `ASANAGI_UPSTREAMS` / `ASANAGI_MODEL` environment variables.
 2. Saved Asanagi settings at `~/.config/asanagi/config.json` (or
@@ -83,28 +89,29 @@ a URL when a usable configuration already exists:
    (`$OPENCODE_CONFIG`, then `~/.config/opencode/opencode.jsonc|json`; JSONC
    comments and trailing commas are parsed, nothing is evaluated). The
    configured default model wins; with several providers and no default, a
-   terminal prompt offers a numbered choice and non-interactive runs pick
+   terminal prompt for explicit gateway setup or `run` offers a numbered
+   choice and non-interactive `run` picks
    deterministically and say so. Provider ID and model definitions are
    preserved in the scoped session profile. Your OpenCode config file is
    never rewritten, and a plaintext API key found there is never copied: the
    launcher asks for the key once (hidden) or uses its `{env:VAR}` reference.
-4. A one-time prompt, whose non-secret answers are saved to the file in (2),
-   so the next `asanagi serve` does not ask for a URL or model again. If the
-   key is not in an environment variable, only the key is asked again; set
-   `ASANAGI_PROVIDER_API_KEY` in your shell to avoid even that.
+4. With explicit gateway setup or `asanagi run`, the launcher can prompt and
+   save the non-secret answers to the file in (2). Set
+   `ASANAGI_PROVIDER_API_KEY` in your shell to make the key available without
+   entering it again.
 
 A legacy profile such as provider `asanagi` pointing at
 `http://127.0.0.1:8123/v1` with `*-free` models is recognised as the old local
 gateway, preserved untouched, and explained in the terminal: it is not an
-authorized upstream, so step 4 asks once for the provider behind the new
+authorized upstream, so interactive setup asks once for the provider behind the new
 gateway and saves it. The legacy 8123 strip proxy and 8125 engine are never
 used as upstream. If an authorized gateway is already listening on 8123, the
 launcher detects it via `/healthz` and uses its own free loopback port
 instead of conflicting; a listener on 8125 is reported as the unused legacy
-engine. A configured endpoint that is unreachable produces a clear message
-with a replacement-or-exit choice.
+engine. Explicit gateway setup offers replacement or exit when the configured
+endpoint is unreachable.
 
-The launcher starts a private loopback gateway for that OpenCode process
+In gateway mode, the launcher starts a private loopback gateway for that OpenCode process
 and removes the temporary provider profile on exit. The OpenCode server binds
 to loopback unless you explicitly supply a different hostname. In Android shared
 storage, `serve` uses your real home directory to avoid the legacy PRoot path issue.

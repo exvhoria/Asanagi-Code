@@ -21,8 +21,8 @@ from urllib.parse import urlsplit
 ROUTES = {"/v1/models": "GET", "/v1/chat/completions": "POST"}
 MAX_BODY = 32 * 1024 * 1024  # default; ASANAGI_MAX_BODY_BYTES overrides (1-64 MiB)
 MAX_UPSTREAMS = 3
-VERSION = "0.3.4"
-PATCH_SUMMARY = "Old-chat stability: larger configurable request-body limit with a clear 413, upstream error classification (context-limit vs quota), doctor old-chat guidance; installer menu/musl/discovery from v0.3.3 retained."
+VERSION = "0.3.5"
+PATCH_SUMMARY = "Start OpenCode serve without asking for upstream details; keep explicit gateway setup available."
 # Only these client headers are forwarded upstream. Authorization is replaced
 # with the configured provider credential; the gateway key never leaves loopback.
 REQUEST_HEADERS = ("Accept", "Accept-Language", "User-Agent", "OpenAI-Beta",
@@ -734,7 +734,11 @@ def _prompt_key(label):
     return _prompt_line(label)
 
 
-def _ensure_key(candidate):
+class UpstreamSetupRequired(Exception):
+    """No ready provider can be used without asking the user."""
+
+
+def _ensure_key(candidate, *, interactive=True):
     """Make sure the gateway process can read the provider key.
 
     Returns the spec entry. A plaintext key in the user's OpenCode config is
@@ -747,6 +751,8 @@ def _ensure_key(candidate):
         return {"url": url, "key_env": key_env}
     if loopback and not key_env and not candidate.get("plaintext_key") and not candidate.get("ask_key"):
         return {"url": url}
+    if not interactive:
+        raise UpstreamSetupRequired
     if candidate.get("plaintext_key"):
         print("Asanagi: your existing config holds a plaintext API key; it will not be "
               "copied. Enter it once (hidden), or set ASANAGI_PROVIDER_API_KEY.", file=sys.stderr)
@@ -786,7 +792,7 @@ def _choose_candidate(candidates):
     return candidates[0]
 
 
-def resolve_client_config():
+def resolve_client_config(*, interactive=True):
     """Resolve (spec, model, provider_id, models) reusing existing config.
 
     Order: explicit environment, saved Asanagi config, existing OpenCode
@@ -801,6 +807,8 @@ def resolve_client_config():
         model = model_env or (saved or {}).get("model") or \
             (candidates[0]["model"] if candidates else "")
         if not model:
+            if not interactive:
+                raise UpstreamSetupRequired
             model = _prompt_line("Model ID supported by that provider: ")
         return spec_env, model, "asanagi-authorized", [model]
 
@@ -816,6 +824,8 @@ def resolve_client_config():
     if saved and _normalize_base_url(saved["url"]) and _loopback_candidate_ok(saved):
         candidate = saved
     elif usable:
+        if not interactive and len(usable) > 1 and not usable[0].get("is_default"):
+            raise UpstreamSetupRequired
         candidate = _choose_candidate(usable)
     if candidate is None and saved and _normalize_base_url(saved["url"]):
         print(f"Asanagi: saved upstream {saved['url']} is a legacy/unverified local "
@@ -831,10 +841,14 @@ def resolve_client_config():
         candidate["url"] = _normalize_base_url(candidate["url"])
         model = model_env or candidate.get("model") or ""
         if not model:
+            if not interactive:
+                raise UpstreamSetupRequired
             model = _prompt_line("Model ID supported by that provider: ")
             candidate["model"] = model
         error = probe_upstream(candidate["url"])
         if error:
+            if not interactive:
+                raise UpstreamSetupRequired
             print(f"Asanagi: configured upstream {candidate['url']} is unreachable "
                   f"({error}). Your existing configuration was left untouched.",
                   file=sys.stderr)
@@ -855,7 +869,7 @@ def resolve_client_config():
             error = probe_upstream(candidate["url"]) if _normalize_base_url(candidate["url"]) else "invalid URL"
             if error:
                 raise ValueError(f"Replacement upstream is unreachable ({error}).")
-        entry = _ensure_key(candidate)
+        entry = _ensure_key(candidate, interactive=interactive)
         candidate["model"] = model
         save_persistent_config(candidate)
         print(f"Asanagi: reusing provider '{candidate['provider_id']}' "
@@ -865,6 +879,9 @@ def resolve_client_config():
         if model not in models:
             models = [model, *models]
         return json.dumps([entry]), model, candidate["provider_id"], models
+
+    if not interactive:
+        raise UpstreamSetupRequired
 
     # No reusable upstream. A legacy profile explains why: it points at the
     # old local gateway, which is not an upstream in this architecture.
@@ -1129,14 +1146,26 @@ def run_gateway_supervisor(action):
     raise ValueError(f"Gateway did not become healthy; see {log_path}.")
 
 
+def run_opencode(cli, args, env=None):
+    command = [cli, *args]
+    cwd = os.getcwd()
+    if args[:1] == ["serve"]:
+        if not any(arg == "--hostname" or arg.startswith("--hostname=") for arg in args):
+            command.extend(["--hostname", "127.0.0.1"])
+        if "/storage/" in cwd:
+            cwd = os.path.expanduser("~")
+    return subprocess.run(command, env=env, cwd=cwd).returncode
+
+
 def run_client(args):
     """Run an existing OpenCode client with a private per-run provider profile."""
     if args in (["--version"], ["-v"]):
         print(f"Asanagi Code v{VERSION}")
         return 0
     if args in (["--help"], ["-h"]):
-        print("Usage: asanagi [serve | run PROMPT | repair | doctor | gateway start|stop|status|restart | OpenCode arguments]")
-        print("Reuses ASANAGI_UPSTREAMS/ASANAGI_MODEL, saved Asanagi settings, or your existing OpenCode provider config; prompts once only if none is usable.")
+        print("Usage: asanagi [serve [--gateway] | run PROMPT | repair | doctor | gateway start|stop|status|restart | OpenCode arguments]")
+        print("serve: no Asanagi setup prompts; starts OpenCode directly if no upstream is ready.")
+        print("serve --gateway: require the gateway and allow interactive provider setup.")
         print("repair: fix an invalid saved upstream (e.g. legacy 8085) and report ports/config.")
         return 0
     if args[:1] == ["repair"]:
@@ -1164,7 +1193,18 @@ def run_client(args):
     if probe_tcp(legacy_port):
         print(f"Asanagi: note: legacy engine on 127.0.0.1:{legacy_port} is ignored "
               "(details: asanagi doctor).", file=sys.stderr)
-    spec, model, provider_id, models = resolve_client_config()
+    # Only the exact leading --gateway flag belongs to Asanagi; preserve other CLI arguments.
+    gateway_setup = args[:2] == ["serve", "--gateway"]
+    if gateway_setup:
+        args = ["serve", *args[2:]]
+    try:
+        spec, model, provider_id, models = resolve_client_config(
+            interactive=gateway_setup or args[:1] != ["serve"])
+    except UpstreamSetupRequired:
+        print("Asanagi: no upstream ready without setup. Starting OpenCode directly "
+              "with its existing configuration (Asanagi gateway not used).",
+              file=sys.stderr)
+        return run_opencode(cli, args)
     upstream_urls = ", ".join(item.get("url", "?") for item in json.loads(spec))
     print(f"Asanagi: mode={install_mode() or 'authorized'} provider='{provider_id}' "
           f"model={model} upstream={upstream_urls}", file=sys.stderr)
@@ -1204,15 +1244,8 @@ def run_client(args):
             worker = threading.Thread(target=gateway.serve_forever, kwargs={"poll_interval": 0.1})
             worker.start()
             try:
-                command = [cli, *args]
-                cwd = os.getcwd()
-                if args and args[0] == "serve":
-                    if not any(arg == "--hostname" or arg.startswith("--hostname=") for arg in args):
-                        command.extend(["--hostname", "127.0.0.1"])
-                    if "/storage/" in cwd:
-                        cwd = os.path.expanduser("~")
                 print(f"Asanagi Code v{VERSION} · authorized gateway on 127.0.0.1:{gateway.server_port}", flush=True)
-                return subprocess.run(command, env=env, cwd=cwd).returncode
+                return run_opencode(cli, args, env=env)
             finally:
                 gateway.shutdown()
                 worker.join()

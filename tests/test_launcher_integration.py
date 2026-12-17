@@ -21,6 +21,12 @@ record = {"argv": sys.argv[1:],
           "env_has_provider_key": any(k in os.environ for k in
               ("TEST_PROVIDER_KEY", "ASANAGI_PROVIDER_API_KEY",
                "ASANAGI_INTERACTIVE_PROVIDER_KEY", "ASANAGI_UPSTREAMS"))}
+if os.environ.get("FAKE_EXPECT_DIRECT"):
+    assert "ASANAGI_CLIENT_GATEWAY_KEY" not in os.environ
+    record["config_path"] = os.environ.get("OPENCODE_CONFIG")
+    with open(os.environ["FAKE_RECORD"], "w") as f:
+        json.dump(record, f)
+    sys.exit(0)
 with open(os.environ["OPENCODE_CONFIG"]) as f:
     profile = json.load(f)
 record["profile"] = profile
@@ -152,6 +158,47 @@ class LauncherIntegration(unittest.TestCase):
         self.assertNotIn("provider-secret-1", result.stdout + result.stderr)
         self.assertNotIn("provider-secret-1", json.dumps(self.saved_config()))
         self.assertEqual(self.saved_config()["key_env"], "TEST_PROVIDER_KEY")
+
+    def test_serve_with_no_provider_runs_opencode_without_prompt(self):
+        result = self.run_launcher(args=("serve", "--port", "4097"),
+                                   extra_env={"FAKE_EXPECT_DIRECT": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn("Starting OpenCode directly", output)
+        self.assertNotIn("base URL", output)
+        self.assertNotIn("API key", output)
+        self.assertIsNone(self.record()["config_path"])
+        self.assertEqual(self.record()["argv"],
+                         ["serve", "--port", "4097", "--hostname", "127.0.0.1"])
+
+    def test_serve_with_legacy_only_preserves_opencode_config(self):
+        config = self.write_opencode_config(json.dumps({"provider": {"asanagi": {
+            "options": {"baseURL": "http://127.0.0.1:8123/v1"}}}}))
+        before = config.read_bytes()
+        result = self.run_launcher(args=("serve",), extra_env={
+            "FAKE_EXPECT_DIRECT": "1", "OPENCODE_CONFIG": str(config)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("base URL", result.stdout + result.stderr)
+        self.assertEqual(self.record()["config_path"], str(config))
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_serve_with_missing_key_does_not_prompt(self):
+        self.write_opencode_config(json.dumps({"providers": {"myprov": {
+            "settings": {"baseURL": self.upstream_url,
+                         "apiKey": "{env:ASANAGI_TEST_UNSET_KEY}"},
+            "models": {"model-a": {}}}}}))
+        result = self.run_launcher(args=("serve",), extra_env={"FAKE_EXPECT_DIRECT": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Starting OpenCode directly", result.stderr)
+        self.assertNotIn("API key", result.stdout + result.stderr)
+
+    def test_explicit_gateway_setup_can_still_prompt(self):
+        result = self.run_launcher(args=("serve", "--gateway"),
+                                   stdin=f"{self.upstream_url}\nmodel-a\nentered-secret\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("base URL", result.stdout + result.stderr)
+        self.assertEqual(self.record()["argv"], ["serve", "--hostname", "127.0.0.1"])
+        self.assertEqual(self.record()["health"]["service"], "asanagi-authorized-gateway")
 
     def test_saved_asanagi_config_reused_without_prompt(self):
         saved = self.home / ".config/asanagi/config.json"

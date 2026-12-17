@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Asanagi Code installer v0.3.4.
+# Asanagi Code installer v0.3.5.
 #
 # Restores the original installation experience (menu + ARM64 musl OpenCode
 # CLI + integrated local gateway) on top of the authorized-provider gateway.
@@ -391,8 +391,8 @@ if "asanagi" in providers:
     print(f"Existing OpenCode configuration detected: {path} (asanagi provider preserved)")
     raise SystemExit(0)
 if not model:
-    print("OpenCode provider config: no model configured yet; `asanagi serve` "
-          "will ask once for the authorized upstream and model, then save them.")
+    print("OpenCode provider config: no model configured yet. `asanagi serve` "
+          "starts OpenCode without prompting. Use `asanagi serve --gateway` to set up an upstream.")
     raise SystemExit(0)
 providers["asanagi"] = {
     "package": "@opencode/ai/providers/openai-compatible",
@@ -430,4 +430,4 @@ if [[ "$effective_mode" == "original" ]]; then
     printf 'Integrated gateway supervisor: "%s" gateway start|status|stop\n' "$launcher"
     printf 'Pipeline: OpenCode -> Asanagi local gateway 127.0.0.1:8123 -> authorized upstream. Legacy 8085/8125 are not used.\n'
 fi
-printf 'The launcher reuses your existing provider/model when configured and prompts once only if no authorized upstream is usable.\n'
+printf 'Serve uses a ready upstream or starts OpenCode directly without setup prompts. Use serve --gateway for interactive setup.\n'
