@@ -65,6 +65,7 @@ WEBUI_PORT="${ASANAGI_WEBUI_PORT:-8126}"
 WEBUI_MODE=0
 WEBUI_CHILD_PID=""
 WEBUI_SERVE_PID=""
+WEBUI_STOP_STATUS=""
 METHOD_FILE="$GW/egress-method"
 METHOD_ACTIVE_FILE="$GW/egress-method.active"
 PROXY_CLI="$THOME/.local/bin/opencode-proxy"
@@ -668,10 +669,12 @@ start_webui_bg() {
             rm -f "$GW/webui.pid" "$GW/webui.port" 2>/dev/null || true
         fi
     fi
-    python3 "$script" --port "$port" --gw "$GW" --db "$DB_FILE" \
+    [ -z "$WEBUI_STOP_STATUS" ] || return 0
+    setsid python3 "$script" --port "$port" --gw "$GW" --db "$DB_FILE" \
         --bin "$BIN" --home "$HOME" --env "$ENV_MODE" </dev/null >>"$GW/webui.log" 2>&1 &
     WEBUI_CHILD_PID=$!
     for i in $(seq 1 20); do
+        [ -z "$WEBUI_STOP_STATUS" ] || return 0
         if ! kill -0 "$WEBUI_CHILD_PID" 2>/dev/null; then break; fi
         actual=$(cat "$GW/webui.port" 2>/dev/null || true)
         case "$actual" in ''|*[!0-9]*) actual="" ;; esac
@@ -685,21 +688,28 @@ start_webui_bg() {
     echo -e "${YELLOW}[!] Control WebUI did not become ready; serve continues. Log: $GW/webui.log${NC}"
     return 0
 }
-stop_webui_bg() {
-    [ -n "${WEBUI_CHILD_PID:-}" ] || return 0
-    local pid="$WEBUI_CHILD_PID"
-    kill -TERM "$pid" 2>/dev/null || true
-    for _ in 1 2 3 4 5; do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 0.2
+stop_webui_child() {
+    local pid="$1" job
+    [ -n "$pid" ] || return 0
+    # A panel may have exited or been replaced. Never signal a stale PID.
+    for job in $(jobs -pr); do
+        if [ "$job" = "$pid" ]; then
+            kill -TERM "$pid" 2>/dev/null || true
+            break
+        fi
     done
-    kill -KILL "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
-    WEBUI_CHILD_PID=""
 }
 cleanup_webui_serve() {
-    [ -n "${WEBUI_SERVE_PID:-}" ] && kill -TERM "$WEBUI_SERVE_PID" 2>/dev/null || true
-    stop_webui_bg
+    trap '' INT TERM HUP
+    stop_webui_child "$WEBUI_SERVE_PID"
+    stop_webui_child "$WEBUI_CHILD_PID"
+}
+request_webui_stop() {
+    [ -z "$WEBUI_STOP_STATUS" ] || return 0
+    WEBUI_STOP_STATUS="$1"
+    # During startup, finish recording the child PID before EXIT takes over.
+    [ -z "$WEBUI_SERVE_PID" ] || exit "$WEBUI_STOP_STATUS"
 }
 
 # ---- command routing -------------------------------------------------------
@@ -1014,20 +1024,22 @@ if [ ${#PASSTHROUGH[@]} -gt 0 ]; then
                 echo -e "${DIM}    Continuing serve without WebUI; run 'asanagi repair' to restore it.${NC}"
             }
             if [ -n "${__wscript:-}" ]; then
-                start_webui_bg "$__wscript" || true
+                # Only this launcher receives terminal signals. EXIT forwards
+                # one TERM per owned child and waits for graceful shutdown.
+                set +m
                 trap cleanup_webui_serve EXIT
-                trap 'exit 130' INT
-                trap 'exit 143' TERM
-                set +e
-                "$BIN" "${PASSTHROUGH[@]}" &
+                trap 'request_webui_stop 130' INT
+                trap 'request_webui_stop 143' TERM
+                trap 'request_webui_stop 129' HUP
+                start_webui_bg "$__wscript" || true
+                [ -z "$WEBUI_STOP_STATUS" ] || exit "$WEBUI_STOP_STATUS"
+                setsid "$BIN" "${PASSTHROUGH[@]}" </dev/null &
                 WEBUI_SERVE_PID=$!
-                wait "$WEBUI_SERVE_PID"
-                __RC=$?
-                set -e
+                [ -z "$WEBUI_STOP_STATUS" ] || exit "$WEBUI_STOP_STATUS"
+                __RC=0
+                wait "$WEBUI_SERVE_PID" || __RC=$?
                 WEBUI_SERVE_PID=""
-                stop_webui_bg
-                trap - EXIT INT TERM
-                exit "$__RC"
+                exit "${WEBUI_STOP_STATUS:-$__RC}"
             fi
         else
             echo -e "${YELLOW}[!] --webui is only used with 'serve'; ignoring for '${PASSTHROUGH[0]}'.${NC}"

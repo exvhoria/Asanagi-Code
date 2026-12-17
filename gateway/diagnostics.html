@@ -1,0 +1,201 @@
+<style>
+#diagnostics { margin-top:16px }
+#diagnostics .card, #diagnostics .grid > * { min-width:0 }
+#diagnostics fieldset { padding:0; margin:0; border:0; min-width:0 }
+#diagnostics summary { cursor:pointer; font-weight:600; margin:12px 0; }
+#diagnostics .note, #diagnostics label, #diagnostics .stat .k { color:var(--muted) }
+#diagnostics .filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:10px; margin-top:12px; font-size:12px }
+#diagnostics .scroll { overflow:auto }
+#diagnostics table { width:100%; text-align:left; font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; border-collapse:collapse }
+#diagnostics td, #diagnostics th { padding:7px 8px; border-bottom:1px solid var(--line) }
+#diagnostics th { color:var(--muted); font-weight:500 }
+#diagnostics .ok { color:var(--green) }
+#diagnostics .warn { color:var(--amber) }
+#diagnostics .error { color:var(--red) }
+#diagnostics :focus-visible { outline:2px solid var(--cyan); outline-offset:3px }
+#diagnostics .switch:focus-within { outline:2px solid var(--cyan); border-radius:20px }
+</style>
+<div id="diagnostics" class="grid cols">
+  <section class="card">
+    <div class="hero">
+      <h2>Performance &amp; recovery</h2>
+      <button id="sample" disabled>Refresh</button>
+    </div>
+    <div id="diagnosis" role="status">Loading diagnostics…</div>
+    <div id="report"></div>
+  </section>
+  <section class="card">
+    <h2>Health &amp; diagnostics</h2>
+    <form id="preferences">
+      <fieldset disabled>
+        <div class="toggle-row"><div class="toggle-copy"><div class="t">Request history</div><div class="d">Read up to 1 MiB of gateway logs locally. No probes or route changes.</div></div>
+          <label class="switch"><input type="checkbox" name="enabled" aria-label="Request history"><span class="slider"></span></label></div>
+        <fieldset id="extras">
+          <div class="toggle-row"><div class="toggle-copy"><div class="t">Streaming &amp; sessions</div><div class="d">Estimate first content and generation speed from recent committed client turns.</div></div>
+            <label class="switch"><input type="checkbox" name="sessions" aria-label="Streaming and sessions"><span class="slider"></span></label></div>
+          <div class="toggle-row"><div class="toggle-copy"><div class="t">Service resources</div><div class="d">Check local process identity, resident memory and swap.</div></div>
+            <label class="switch"><input type="checkbox" name="resources" aria-label="Service resources"><span class="slider"></span></label></div>
+          <div class="filters">
+            <label>Sample limit<select name="limit"><option>25</option><option>100</option><option>250</option></select></label>
+            <label>Failure alert<select name="threshold"><option value="2">2 in a row</option><option value="3">3 in a row</option><option value="5">5 in a row</option></select></label>
+            <label>Refresh<select name="interval"><option value="0">Manual</option><option value="15">15 seconds</option><option value="60">1 minute</option></select></label>
+          </div>
+        </fieldset>
+        <div class="actions"><button class="primary" type="submit" id="save-diagnostics">Save diagnostics</button><button type="button" id="discard" disabled>Discard edits</button></div>
+      </fieldset>
+    </form>
+    <div class="note" id="save-state" role="status">Applies to this panel only. No restart required.</div>
+    <div id="services"></div>
+  </section>
+</div>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const form = $("#preferences"), controls = form.querySelector("fieldset");
+  const field = key => form.elements.namedItem(key);
+  let revision, timer, working = false, dirty = false, active = false, interval = 0;
+  function message(id, text, level = "") {
+    const el = $(id);
+    el.className = "note " + level;
+    el.textContent = text;
+  }
+  function element(parent, tag, text, cls) {
+    const el = document.createElement(tag);
+    if (text != null) el.textContent = text;
+    if (cls) el.className = cls;
+    parent.append(el);
+    return el;
+  }
+  function table(parent, title, keys, rows, levels) {
+    if (!rows.length) return;
+    const box = element(parent, "details");
+    box.open = !levels;
+    element(box, "summary", title);
+    const t = element(element(box, "div", null, "scroll"), "table");
+    const head = element(element(t, "thead"), "tr");
+    keys.forEach(k => element(head, "th", k));
+    const body = element(t, "tbody");
+    rows.forEach((row, i) => {
+      const line = element(body, "tr", null, levels?.[i]);
+      row.forEach(v => element(line, "td", v ?? "—"));
+    });
+  }
+  const seconds = ms => ms == null ? "—" : (ms / 1000).toFixed(2) + " s";
+  const mem = value => value == null ? "—" : (value / 1024).toFixed(1);
+  function display(d) {
+    const box = $("#report"), services = $("#services");
+    const expanded = Array.from($("#diagnostics").querySelectorAll("details"))
+      .map(el => [el.querySelector("summary").textContent, el.open]);
+    box.replaceChildren();
+    services.replaceChildren();
+    const r = d.traffic, s = d.sessions;
+    if (!r) {
+      message("#diagnosis", "Diagnostics are off. Enable request history to inspect recent performance.");
+      return;
+    }
+    const note = r.state !== "ready" ? (r.state === "empty" ? "No valid routed requests in the sample." : "Gateway log unavailable. Check its location and permissions.")
+      : r.alert ? r.streak + " consecutive failures. Check gateway health and provider status before retrying."
+      : r.network ? "Transport failures or timeouts observed. Check route timing before retrying."
+      : r.limited ? "Rate limits observed. Respect provider cooldowns and avoid repeated submissions."
+      : "No repeated failure alert in this sample.";
+    message("#diagnosis", note, r.alert ? "error" : r.limited || r.network || r.state !== "ready" ? "warn" : "");
+    element(box, "p", "Sampled " + fmtTime(d.sampled) + " · " + r.count + " requests · " + r.streams + " streaming", "note");
+    if (r.count) {
+      element(box, "p", "Time in attempts before the final try · " + seconds(r.retry_ms) + " total. Excludes backoff and " + r.incomplete + " incomplete records.", "note");
+      const stats = element(box, "div", null, "stats");
+      for (const [key, value] of [["Success",r.successes],["Failed",r.failures],["Cancelled",r.cancelled],["Retries",r.retries],["Hit 429",r.limited],["Recovered 429",r.recovered],["Median total",seconds(r.median_ms)],["P95 total",seconds(r.p95_ms)]]) {
+        const item = element(stats, "div", null, "stat");
+        element(item, "div", key, "k"); element(item, "div", value, "v");
+      }
+    }
+    table(box, "Route attempts", ["Route","Attempts","2xx","429","Network","Median"], r.routes.map(x => [x.route,x.attempts,x.successes,x.limited,x.network,seconds(x.median_ms)]));
+    table(box, "Recent requests", ["Log time","Final route","Result","Tries","Total"], r.events.map(x =>
+      [x.time,x.route,x.cancelled ? "Cancelled" : (x.limited && x.status !== 429 ? "429 → " : "") + x.status,x.attempts,seconds(x.ms)]),r.events.map(x => x.severity));
+    if (s) {
+      element(box, "h3", "Streaming & sessions");
+      if (s.state === "ready") {
+        if (s.pairs) {
+          element(box, "p", "Median wait after tool completion · " + seconds(s.gap_ms) + " across " + s.pairs + " adjacent turns. Stream end to next start took 121–124 s in " + s.stalls + ".", "note");
+          if (s.stalls) element(box, "p", "Check proxy connection reuse. This timing pattern alone cannot identify the cause.", "note");
+        }
+        table(box, "Client timings · " + s.count + " turns", ["First","P95 first","Stream","After stream","Est. TPS"], [[seconds(s.first_ms),seconds(s.p95_ms),seconds(s.stream_ms),seconds(s.tool_ms),s.tps]]);
+        element(box, "div", s.errors + " error turns · " + s.recovered + " sessions with later success · " + s.pending + " without a later success");
+        element(box, "p", "Checkpoint data can lag. Medians include reasoning. TPS uses 500+ output tokens. Later success does not prove automatic resume.", "note");
+      } else element(box, "p", s.state === "empty" ? "No matching turns in recent message rows." : "Client statistics unavailable.", "note");
+    }
+    if (d.services) {
+      table(services, "Service processes", ["Service","PID check","RSS MiB","Swap MiB"], d.services.map(x => [x.name,x.state,mem(x.rss_kib),mem(x.swap_kib)]));
+      element(services, "p", "Presence does not prove readiness. Unknown means a PID file or process data is unavailable.", "note");
+    }
+    for (const el of $("#diagnostics").querySelectorAll("details")) {
+      const prior = expanded.find(x => x[0] === el.querySelector("summary").textContent);
+      if (prior) el.open = prior[1];
+    }
+  }
+  function values() {
+    const data = {};
+    for (const el of form.querySelectorAll("input,select"))
+      data[el.name] = el.type === "checkbox" ? el.checked : Number(el.value);
+    return data;
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (active && interval && !dirty)
+      timer = setTimeout(() => document.hidden ? schedule() : update(false), interval * 1000);
+  }
+  function loaded(d) {
+    if (!d.settings || !d.revision) throw Error("Invalid response. Reload the panel.");
+    for (const [k,v] of Object.entries(d.settings)) {
+      if (typeof v === "boolean") field(k).checked = v;
+      else field(k).value = String(v);
+    }
+    revision = d.revision;
+    active = d.settings.enabled;
+    interval = d.settings.interval;
+    $("#extras").disabled = !active;
+  }
+  async function update(save) {
+    if (working || (!save && dirty)) return;
+    working = true;
+    clearTimeout(timer);
+    controls.disabled = $("#sample").disabled = true;
+    let saved = false;
+    try {
+      if (save) {
+        const result = await api("/api/diagnostics", {settings:values(), revision});
+        if (result.ok !== true) throw Error("Save could not be verified.");
+        loaded(result);
+        dirty = false; saved = true;
+        message("#save-state", "Saved and applied. No restart required.", "ok");
+      }
+      const result = await api("/api/diagnostics");
+      loaded(result);
+      display(result);
+    } catch (e) {
+      if (save && !saved) message("#save-state", "Save not confirmed. " + e.message, "error");
+      else message("#diagnosis", "Refresh failed. " + e.message, "error");
+    } finally {
+      working = false;
+      controls.disabled = !revision;
+      $("#discard").disabled = !dirty;
+      $("#sample").disabled = dirty;
+      schedule();
+    }
+  }
+  form.onchange = () => {
+    dirty = true;
+    $("#discard").disabled = false;
+    clearTimeout(timer);
+    $("#sample").disabled = true;
+    $("#extras").disabled = !field("enabled").checked;
+    message("#save-state", "Unsaved changes. Save to apply or discard edits to read the latest settings.", "warn");
+  };
+  form.onsubmit = e => { e.preventDefault(); update(true); };
+  $("#sample").onclick = () => update(false);
+  $("#discard").onclick = () => {
+    dirty = false;
+    message("#save-state", "");
+    update(false);
+  };
+  update(false);
+});
+</script>

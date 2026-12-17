@@ -61,23 +61,26 @@ asanagi serve --webui=8127         # custom panel port
 asanagi webui                      # standalone panel (Ctrl-C to stop)
 ```
 
-The panel binds to loopback only and can, while `serve` keeps running:
+The panel binds to loopback. **Gateway activation** compares the saved route,
+WARP pool and Tor fallback with the running gateway's launch configuration.
+Check its PID and start time to see whether the gateway changed. The page polls
+automatically. A gateway restart can interrupt requests, so saving these settings
+leaves the gateway running. Restarting OpenCode or the panel can reuse it.
 
-- switch the gateway egress live: Auto, Tor-only, Direct-only, or Custom;
-- toggle `session_strip` (header re-mint), the WARP pool, Tor fallback,
-  auto-rotate, auto-resume, and auto-approve for resumed tools;
-- pick a recovery engine: **Switchback** (rotate once, then resume) or
-  **OpenCode Infinite** (probe fresh exits until the gateway really answers);
-- rotate the current exit now, clear client-side free-limit lockout rows, or
-  resume chats whose newest message is a terminal quota error.
+- **Pending** means the running gateway differs from the saved preference.
+  Apply it at the next planned gateway restart.
+- **Auto only** means an explicit route takes precedence. **Overridden** identifies
+  a runtime override. **Unverified** means available evidence is insufficient,
+  for example if a generated config was rewritten after launch.
+- Session header removal applies to new requests. The recovery guard checks its
+  engine, rotation, resume, tool approval and Tor preferences on its next tick.
+  The guard may restart the gateway during quota recovery if rotation is enabled.
+- Diagnostics settings apply immediately. Traffic and session statistics are
+  computed locally. Manual exit rotation is available in Tor mode.
 
-`serve --webui` owns only the panel it starts and stops that panel when `serve`
-exits; an already-running standalone panel is reused, not killed. The built-in
-engine admin UI remains on `127.0.0.1:8124` and is never replaced. Feature state
-lives in `~/.opencode-proxy/features.json`; changing `warp_pool` or
-`tor_fallback` restarts the gateway engine only, not the OpenCode server or old
-chats. “Unlimited” still means rotating free-tier egress plus session re-minting
-— upstream quotas can eventually be exhausted.
+With `serve --webui`, Ctrl+C requests shutdown once and waits for OpenCode to
+finish cleanup. A separately running panel stays online. Pending tool processes
+can still take time to exit. The engine admin UI uses `127.0.0.1:8124`.
 
 ### Optional: test inside PRoot
 

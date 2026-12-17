@@ -39,7 +39,7 @@ feature_bool() {
 
 feature_hash() {
     if [ -r "$FEATURES" ]; then
-        jq -cS '{warp_pool:(.warp_pool // true),tor_fallback:(.tor_fallback // true)}' \
+        jq -cS '{warp_pool:(if has("warp_pool") then .warp_pool else true end),tor_fallback:(if has("tor_fallback") then .tor_fallback else true end)}' \
             "$FEATURES" 2>/dev/null || printf 'default\n'
     else
         printf 'default\n'

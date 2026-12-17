@@ -26,6 +26,7 @@ import socket
 import sqlite3
 import subprocess
 import threading
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -88,14 +89,23 @@ def read_json(path: Path, default: Any) -> Any:
         return default
 
 
-def write_json(path: Path, data: Any) -> None:
+def write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as fh:
+            temp = Path(fh.name)
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def write_json(path: Path, data: Any) -> None:
+    write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def normalize_features(raw: Any) -> dict[str, Any]:
@@ -134,6 +144,40 @@ def quota_error(err: Any) -> bool:
         return False
 
 
+def without_recovered_warnings(text: str) -> str:
+    """Ignore intermediate warnings only with a matching successful final record.
+
+    Never infer recovery from another request or from a missing completion.
+    IDs are transient and do not leave this scan.
+    """
+    if "warp_proxy_fallback" not in text and "warp_429_exhausted" not in text:
+        return text
+    warnings = []
+    completed = set()
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if "request_id" not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(row, dict):
+            continue
+        rid = row.get("request_id")
+        if not isinstance(rid, str) or not rid:
+            continue
+        if row.get("event") in ("warp_429_exhausted", "warp_proxy_fallback"):
+            warnings.append((index, rid))
+        elif (row.get("event") == "request_routed" and row.get("outcome") == "success"
+              and type(row.get("status")) is int and 200 <= row["status"] < 300):
+            completed.add(rid)
+    for index, rid in warnings:
+        if rid in completed:
+            lines[index] = ""
+    return "".join(lines)
+
+
 class Guard:
     """One recovery loop shared by the control panel and CLI tests."""
 
@@ -156,6 +200,7 @@ class Guard:
         self.log_path = Path(log_path) if log_path else self.gw / "quota-guard.log"
         self.proxy_log = self.gw / "proxy.log"
         self.lock = threading.RLock()
+        self._resume_busy = threading.Lock()
         self.state = read_json(self.state_path, {})
         if not isinstance(self.state, dict):
             self.state = {}
@@ -274,7 +319,7 @@ class Guard:
         return match.group(1) if match else ""
 
     def _set_method(self, method: str) -> None:
-        (self.gw / "egress-method").write_text(method + "\n", encoding="utf-8")
+        write_text(self.gw / "egress-method", method + "\n")
 
     def _gateway_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -495,7 +540,7 @@ class Guard:
             self.home / "AppData/Roaming/ai.opencode.desktop/drafts.sqlite",
         ]
 
-    def _clear_lockout(self) -> int:
+    def _clear_lockout(self, strict=False) -> int:
         deleted = 0
         for path in self._drafts_paths():
             if not path.is_file():
@@ -510,6 +555,8 @@ class Guard:
                 finally:
                     con.close()
             except sqlite3.Error:
+                if strict:
+                    raise ValueError("Could not clear all lockout records. Check database permissions and locks.")
                 continue
         if deleted:
             self.log(f"recovery: cleared {deleted} client lockout row(s)")
@@ -517,7 +564,7 @@ class Guard:
 
     def clear_lockout(self) -> int:
         with self.lock:
-            return self._clear_lockout()
+            return self._clear_lockout(strict=True)
 
     def _stuck_sessions(self, limit: int = 20) -> list[tuple[str, str]]:
         if not self.db or not self.db.is_file():
@@ -590,6 +637,15 @@ class Guard:
             return [{"id": sid, "directory": directory} for sid, directory in self._stuck_sessions(limit)]
 
     def resume_sessions(self, limit: int = 3, force: bool = False) -> int:
+        # A manual click and a monitor tick must never submit concurrent continuations.
+        if not self._resume_busy.acquire(blocking=False):
+            return 0
+        try:
+            return self._resume_once(limit, force)
+        finally:
+            self._resume_busy.release()
+
+    def _resume_once(self, limit: int, force: bool) -> int:
         features = load_features(self.features_path)
         if not features.get("auto_resume") and not force:
             return 0
@@ -625,18 +681,21 @@ class Guard:
             env.pop("LD_PRELOAD", None)
             env.pop("LD_LIBRARY_PATH", None)
             env.pop("LD_AUDIT", None)
-            self.log(f"resume: sending continue to {sid} in {cwd}")
+            if sid not in dict(self._stuck_sessions(limit=20)):
+                continue
+            self.log("resume: submitting continuation")
+            success = False
             try:
                 proc = self._run(cmd, timeout=180, cwd=cwd, env=env)
-                tail = (proc.stdout or "").strip().splitlines()[-1:] or ["no output"]
-                self.log(f"resume: {sid} rc={proc.returncode}: {tail[-1][:240]}")
+                success = proc.returncode == 0
+                self.log(f"resume: rc={proc.returncode}")
             except subprocess.TimeoutExpired:
-                self.log(f"resume: {sid} timed out")
+                self.log("resume: timed out")
             except OSError as exc:
-                self.log(f"resume: {sid} failed: {exc}")
+                self.log(f"resume: failed: {type(exc).__name__}")
             resumed[sid] = time.time()
             self._save()
-            count += 1
+            count += int(success)
         return count
 
     # ---------------------------------------------------------------- monitor
@@ -663,7 +722,7 @@ class Guard:
             return False
         self.state["offset"] = size
         self._save()
-        text = chunk.decode("utf-8", "replace").lower()
+        text = without_recovered_warnings(chunk.decode("utf-8", "replace")).lower()
         if any(marker.lower() in text for marker in WALL_MARKERS):
             return True
         return text.count('"status":429') >= 3
@@ -693,7 +752,7 @@ class Guard:
     def status_snapshot(self) -> dict[str, Any]:
         with self.lock:
             features = load_features(self.features_path)
-            health = self.health()
+            health = self._http_json("http://127.0.0.1:8123/healthz")
             method = self.current_method()
             try:
                 desired = (self.gw / "egress-method").read_text(encoding="utf-8").strip() or method

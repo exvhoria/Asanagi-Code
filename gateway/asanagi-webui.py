@@ -7,10 +7,10 @@ OpenCode service, Lattice, or an unrelated gateway process.
 
 The panel can:
 * show gateway / WARP / Tor / model / DB status,
-* switch the gateway egress method live (auto, Tor-only, direct, custom),
+* save the next gateway egress method (auto, Tor-only, direct, custom),
 * toggle the portable recovery features adapted from Switchback and
   OpenCode Infinite,
-* rotate the current egress, clear client lockout rows, and resume chats
+* request a new Tor exit, clear client lockout rows, and resume chats
   whose newest message is a terminal free-limit error.
 """
 
@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import signal
+import socket
 import sys
 import threading
 import time
@@ -33,6 +34,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import quota_guard  # noqa: E402
+import diagnostics  # noqa: E402
+import re
 
 
 PAGE = r"""<!doctype html>
@@ -146,11 +149,24 @@ button {
 button:hover { border-color: #335064; background: #16232e; }
 button.primary { background: linear-gradient(160deg, #0f4652, #102833); border-color: rgba(89,225,255,.4); color: #d8faff; }
 button.primary:hover { border-color: var(--cyan); }
+input:disabled + .slider { opacity: .45; cursor: not-allowed; }
+.switch:focus-within { outline:2px solid var(--cyan); border-radius:20px }
 button:disabled { opacity: .45; cursor: not-allowed; }
 .activity { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
 .activity li { padding: 8px 0; border-bottom: 1px solid rgba(31,42,54,.55); color: var(--muted); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word; }
 .activity li:last-child { border-bottom: 0; }
 .activity .time { color: var(--dim); margin-right: 7px; }
+#activation { width:100%; border-collapse:collapse; font-size:12px; margin-top:8px; }
+#activation th, #activation td { text-align:left; padding:8px 4px; border-bottom:1px solid var(--line); }
+#activation thead, #activation td:last-child { color:var(--dim); }
+#activation [data-state=applied] td:last-child { color:var(--green); }
+#activation [data-state=pending] td:last-child, #activation [data-state=overridden] td:last-child { color:var(--amber); }
+#network-pending { color:var(--amber); }
+#network-pending.ok { color:var(--green); }
+@media (max-width:440px) {
+  #activation { font-size:11px; }
+  #activation th, #activation td { padding:7px 2px; }
+}
 .note { color: var(--dim); font-size: 11.5px; margin-top: 12px; }
 .bar { height: 6px; border-radius: 999px; background: #17222d; overflow: hidden; margin-top: 10px; }
 .bar > span { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--green)); transition: width .3s; }
@@ -209,40 +225,50 @@ button:disabled { opacity: .45; cursor: not-allowed; }
       <div class="bar"><span id="health-bar"></span></div>
       <div class="note" id="health-note">—</div>
 
-      <h2 style="margin-top:22px">Bypass route</h2>
+      <h2 style="margin-top:22px" id="activation-label">Gateway activation</h2>
+      <div class="note" id="gateway-start">Checking gateway…</div>
+      <table aria-labelledby="activation-label" id="activation">
+        <thead><tr><th>Setting</th><th>Saved</th><th>Running</th><th>Status</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="note" role="status" id="network-pending"></div>
+      <h2 style="margin-top:22px">Route preference</h2>
       <div class="methods" id="methods">
-        <button class="method" data-method="auto"><div class="t">Auto <span class="tag">recommended</span></div><div class="d">WARP IPv6 pool, then Tor / custom fallback.</div></button>
+        <button class="method" data-method="auto"><div class="t">Auto <span class="tag">recommended</span></div><div class="d">Use saved WARP and fallback preferences.</div></button>
         <button class="method" data-method="tor"><div class="t">Tor only <span class="tag">SOCKS5</span></div><div class="d">Force every request through the local Tor circuit.</div></button>
         <button class="method" data-method="direct"><div class="t">Direct only <span class="tag">no proxy</span></div><div class="d">No WARP and no proxy; the phone/network address is used.</div></button>
         <button class="method" data-method="custom"><div class="t">Custom proxy <span class="tag">proxies[]</span></div><div class="d">Only user-provided HTTP/SOCKS entries from config.json.</div></button>
       </div>
-      <div class="note">Switching a route restarts the gateway engine only. The OpenCode server, official service, and old chats stay alive.</div>
+      <div class="note">Saving leaves the running gateway alone. A later launcher or recovery action may restart it to apply changes. Custom requires configured proxies.</div>
     </section>
 
     <section class="card">
       <h2>Recovery engine</h2>
       <div class="toggle-copy">
         <div class="t">Mode</div>
-        <div class="d">Switchback rotates once and resumes. Infinite probes a fresh exit until it really answers.</div>
+        <div class="d">Guard changes apply on the next check. Switchback attempts one rotation. Infinite checks up to three. Off disables rotation only.</div>
       </div>
       <select id="engine">
         <option value="switchback">Switchback · balanced</option>
-        <option value="infinite">OpenCode Infinite · rotate until clean</option>
-        <option value="off">Off · observe only</option>
+        <option value="infinite">OpenCode Infinite · up to three attempts</option>
+        <option value="off">Off · rotation disabled</option>
       </select>
       <div style="margin-top:10px">
-        <div class="toggle-row"><div class="toggle-copy"><div class="t">Auto-rotate on wall</div><div class="d">Detect free-tier exhaustion in the gateway log and rotate egress.</div></div><label class="switch"><input type="checkbox" data-feature="auto_rotate"><span class="slider"></span></label></div>
+        <div class="toggle-row"><div class="toggle-copy"><div class="t">Auto-rotate on wall</div><div class="d">On a quota wall the guard may restart the gateway. Disable this to prevent automatic rotation.</div></div><label class="switch"><input type="checkbox" data-feature="auto_rotate"><span class="slider"></span></label></div>
         <div class="toggle-row"><div class="toggle-copy"><div class="t">Auto-resume chats</div><div class="d">Send “continue” to chats whose newest message is a terminal quota error.</div></div><label class="switch"><input type="checkbox" data-feature="auto_resume"><span class="slider"></span></label></div>
         <div class="toggle-row"><div class="toggle-copy"><div class="t">Auto-approve resumed tools</div><div class="d">Adds <span class="mono">--auto</span> when resuming. Off is safer.</div></div><label class="switch"><input type="checkbox" data-feature="auto_resume_auto_approve"><span class="slider"></span></label></div>
-        <div class="toggle-row"><div class="toggle-copy"><div class="t">Session re-mint</div><div class="d">Strip pinned session headers so the gateway mints a fresh quota bucket.</div></div><label class="switch"><input type="checkbox" data-feature="session_strip"><span class="slider"></span></label></div>
-        <div class="toggle-row"><div class="toggle-copy"><div class="t">WARP pool</div><div class="d">Use the IPv6 WARP pool in Auto mode. Restarts the gateway.</div></div><label class="switch"><input type="checkbox" data-feature="warp_pool"><span class="slider"></span></label></div>
-        <div class="toggle-row"><div class="toggle-copy"><div class="t">Tor fallback</div><div class="d">Keep Tor ready and allow Auto to fall back to it. Restarts the gateway.</div></div><label class="switch"><input type="checkbox" data-feature="tor_fallback"><span class="slider"></span></label></div>
+        <div class="toggle-row"><div class="toggle-copy"><div class="t">Session re-mint</div><div class="d">Remove session headers from new requests. Existing streams stay unchanged.</div></div><label class="switch"><input type="checkbox" data-feature="session_strip"><span class="slider"></span></label></div>
+        <div class="toggle-row"><div class="toggle-copy"><div class="t">WARP pool</div><div class="d">Use the IPv6 WARP pool in Auto mode. See Gateway activation for the running value.</div></div><label class="switch"><input type="checkbox" data-feature="warp_pool"><span class="slider"></span></label></div>
+        <div class="toggle-row"><div class="toggle-copy"><div class="t">Tor fallback</div><div class="d">Guard checks this before switching to Tor. Auto fallback changes at the next gateway launch.</div></div><label class="switch"><input type="checkbox" data-feature="tor_fallback"><span class="slider"></span></label></div>
       </div>
       <div class="actions">
-        <button class="primary" id="rotate">New exit now</button>
+        <button class="primary" id="rotate">New Tor exit</button>
         <button id="resume">Resume stuck</button>
         <button id="clear">Clear lockout</button>
       </div>
+      <div class="note">Exit rotation is available only in Tor mode. Auto and custom rotation require gateway maintenance. Direct has no exit pool.</div>
+      <div class="note" role="status" id="save-result"></div>
+      <div class="note" id="guard-warning" style="color:var(--amber)" role="status"></div>
       <div class="note" id="guard-note">—</div>
     </section>
   </div>
@@ -251,6 +277,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     <section class="card">
       <h2>System</h2>
       <div id="system"></div>
+      <div class="note">Launch file values can differ from the current gateway. WARP status above comes from gateway health. Tor status checks the local SOCKS port.</div>
     </section>
     <section class="card">
       <h2>Activity</h2>
@@ -264,18 +291,34 @@ button:disabled { opacity: .45; cursor: not-allowed; }
     <span id="admin-link"></span>
   </div>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toast" role="status" id="toast"></div>
 
 <script>
 const $ = (s) => document.querySelector(s);
 const METHOD_DESC = {
-  auto: "WARP IPv6 pool with Tor / custom fallback.",
+  auto: "Automatic routing. See gateway status and launch settings below.",
   tor: "Forced Tor SOCKS5 egress on 127.0.0.1:9050.",
   direct: "Direct egress — no WARP, no proxy.",
   custom: "Custom proxies from config.json only."
 };
 const METHOD_NAME = { auto: "Auto", tor: "Tor only", direct: "Direct only", custom: "Custom proxy" };
-let busy = false;
+let busy = false, snapshot = null, readID = 0;
+const controlList = ".method, [data-feature], #engine, #rotate, #resume, #clear";
+function controls(enabled) {
+  document.querySelectorAll(controlList).forEach(el => el.disabled = !enabled);
+  if (!enabled) return;
+  const s = snapshot;
+  if (s.feature_error)
+    document.querySelectorAll("[data-feature], #engine").forEach(el => el.disabled = true);
+  $(".method[data-method=custom]").disabled = !s.custom_available;
+  $("#resume").disabled = s.switching || !s.can_resume;
+  $("#rotate").disabled = s.switching || s.method !== "tor" || !s.tor?.running || !s.gateway?.ready;
+  $("#clear").disabled = s.switching;
+}
+document.querySelectorAll("[data-feature]").forEach(el =>
+  el.setAttribute("aria-label", el.closest(".toggle-row").querySelector(".t").textContent));
+$("#engine").setAttribute("aria-label", "Recovery mode");
+controls(false);
 let toastTimer = null;
 
 function toast(msg, err) {
@@ -294,8 +337,8 @@ async function api(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   let data = {};
-  try { data = await res.json(); } catch (e) {}
-  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  try { data = await res.json(); } catch (e) { throw Error("Invalid panel response"); }
+  if (!res.ok || (body !== undefined && data.ok !== true)) throw new Error(data.error || ("HTTP " + res.status));
   return data;
 }
 
@@ -312,38 +355,92 @@ function fmtBytes(n) {
   return (n / 1e3).toFixed(0) + " KB";
 }
 
+function renderActivation(s) {
+  const n = s.network;
+  const active = s.activation.route.active;
+  setText("gateway-start", active && n.started ?
+    "Gateway PID " + n.pid + " · Started " + new Date(n.started * 1000).toLocaleString() :
+    "Gateway process unverified. Waiting for a healthy gateway.");
+  const labels = {route:"Route", warp_pool:"WARP pool", tor_fallback:"Tor fallback"};
+  const states = {applied:"Applied", pending:"Pending", unknown:"Unverified",
+                  inactive:"Auto only", overridden:"Overridden"};
+  const fmt = v => v == null ? "—" : typeof v === "boolean" ? (v ? "On" : "Off") : METHOD_NAME[v];
+  const body = $("#activation tbody");
+  body.replaceChildren();
+  const pending = [], messages = [];
+  let unknown = false;
+  for (const [key, label] of Object.entries(labels)) {
+    const item = s.activation[key];
+    const row = body.insertRow();
+    row.dataset.state = item.state;
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = label;
+    row.append(th);
+    for (const v of [fmt(item.saved), fmt(item.active), states[item.state]]) row.insertCell().textContent = v;
+    if (item.state === "pending") pending.push(label);
+    if (item.state === "unknown") unknown = true;
+    if (item.state === "overridden") messages.push(key === "warp_pool" ?
+      n.override + " disabled the WARP pool." : "Gateway proxy fallback is disabled.");
+  }
+  if (pending.length) messages.push("Pending activation · " + pending.join(", ") +
+    ". The gateway must restart to apply these changes. Restarting OpenCode or this panel can reuse the same gateway.");
+  if (unknown) messages.push("Running settings could not be verified.");
+  $("#network-pending").classList.toggle("ok", !messages.length);
+  setText("network-pending", messages.join(" ") || "Applied · All applicable settings match the running gateway.");
+}
+
 function render(s) {
+  snapshot = s;
   const gw = s.gateway;
   const ready = !!(gw && gw.ready && gw.status === "ok");
   $("#gw-dot").className = "dot " + (ready ? "ok" : (gw ? "warn" : "bad"));
   setText("gw-label", ready ? "gateway ready" : (gw ? "gateway degraded" : "gateway offline"));
   $("#clock").textContent = new Date().toLocaleTimeString();
-  setText("method-name", METHOD_NAME[s.method] || s.method || "—");
-  setText("method-desc", METHOD_DESC[s.method] || "Unknown route");
-  document.querySelectorAll(".method").forEach((el) => el.classList.toggle("active", el.dataset.method === s.method));
-  $("#switch-note").textContent = s.switching ? "switching route…" : (s.last_action || "live");
+  setText("method-name", s.activation.route.active ? METHOD_NAME[s.method] || "Unknown" : "Unverified");
+  setText("method-desc", !s.activation.route.active ? "Check gateway health below." : METHOD_DESC[s.method] || "Unknown route");
+  document.querySelectorAll(".method").forEach((el) => {
+    el.classList.toggle("active", el.dataset.method === s.desired);
+    el.setAttribute("aria-pressed", String(el.dataset.method === s.desired));
+  });
+  $("#switch-note").textContent = s.last_action || (ready ? "ready" : "unverified");
   const warp = gw && gw.warp ? gw.warp : null;
-  setText("stat-warp", warp ? (warp.status + " · " + (warp.active ?? 0) + "/" + (warp.size ?? 0)) : "offline");
+  setText("stat-warp", warp ? (warp.status + " · " + (warp.active ?? 0) + "/" + (warp.size ?? 0)) : "unknown");
   setText("stat-tor", s.tor && s.tor.running ? ("running" + (s.tor.exit ? " · " + s.tor.exit : "")) : "stopped");
   setText("stat-models", gw && gw.models ? (gw.models.exposed + " exposed") : "—");
   setText("stat-engine", (s.engine || "off") + (s.rotations_15m ? " · " + s.rotations_15m + "/3" : ""));
-  const pct = ready ? 100 : (gw ? 55 : 8);
+  const pct = ready ? 100 : 0;
   $("#health-bar").style.width = pct + "%";
   setText("health-note", ready ? "Gateway health checks are passing." : (gw ? "Gateway responds but is not ready." : "Gateway is not reachable on 127.0.0.1:8123."));
 
+  const n = s.network;
+  renderActivation(s);
+  const pending = [];
+  if (!n.strip_bound) pending.push("Session re-mint activation unverified. The running proxy must load features.json.");
+  if (s.feature_error) pending.push(s.feature_error);
+  setText("guard-warning", pending.join(" "));
   const f = s.features || {};
   document.querySelectorAll("[data-feature]").forEach((el) => {
     el.checked = !!f[el.dataset.feature];
   });
   const engine = $("#engine");
   if (engine.value !== (f.recovery_engine || "switchback")) engine.value = f.recovery_engine || "switchback";
-  setText("guard-note", s.cooldown > 0 ? ("Cooling down for " + s.cooldown + "s after repeated walls.") : (s.last_error || "Recovery is armed."));
+  const rotating = f.auto_rotate && f.recovery_engine !== "off";
+  setText("guard-note", (s.cooldown > 0 ? "Rotation cooldown " + s.cooldown + "s. " : "") +
+    (s.last_error || (rotating ? "Automatic rotation enabled." : "Automatic rotation off.")) +
+    (f.auto_resume ? " Automatic resume enabled." : " Automatic resume off.") +
+    (!s.can_resume ? " Resume needs a client binary and database." : ""));
+  const flag = x => x == null ? "unknown" : x ? "enabled" : "disabled";
 
   const system = [
-    ["Gateway", ready ? "ready" : "offline"],
-    ["Method", s.method + (s.desired !== s.method ? " → " + s.desired : "")],
+    ["Gateway", ready ? "ready" : gw ? "degraded" : "offline"],
+    ["Proxy feature file", n.strip_bound ? "bound" : "unverified"],
+    ["WARP in launch file", flag(n.warp_pool)],
+    ["Tor fallback in launch file", flag(n.tor_fallback)],
+    ["Launch method", n.launch_method || "unknown"],
+    ["Saved method", s.desired],
     ["Proxies", gw && gw.proxies ? (gw.proxies.healthy + "/" + gw.proxies.total + " healthy") : "—"],
-    ["Tor exit", s.tor && s.tor.exit ? s.tor.exit : "—"],
+    ["Tor process", s.tor && s.tor.running ? "running" : "stopped"],
     ["Last wall", s.last_wall ? fmtTime(s.last_wall) : "none"],
     ["DB", s.db ? (fmtBytes(s.db.size) + " · " + (s.db.stuck || 0) + " stuck") : "—"],
     ["Panel port", s.port || "—"]
@@ -376,42 +473,68 @@ function render(s) {
   }
 }
 
-async function refresh() {
+let refreshing = false;
+async function refresh(force = false) {
+  if ((refreshing || busy) && !force) return;
+  const id = ++readID;
+  refreshing = true;
   try {
     const s = await api("/api/status");
+    if (id !== readID) return;
     render(s);
+    controls(true);
   } catch (e) {
+    if (id !== readID) return;
+    controls(false);
     $("#gw-dot").className = "dot bad";
-    setText("gw-label", "control panel offline");
+    setText("gw-label", "status unavailable");
+    setText("method-name", "Unverified");
+    setText("method-desc", "Showing the last sample. Retrying…");
+    $("#activation tbody").replaceChildren();
+    setText("gateway-start", "Gateway unverified");
+    $("#network-pending").classList.remove("ok");
+    setText("network-pending", "Status unavailable. Retrying…");
+  } finally {
+    if (id === readID) refreshing = false;
   }
 }
 
-async function act(fn, okMsg) {
-  if (busy) return;
+async function act(path, payload = {}) {
+  if (busy || !snapshot) return;
   busy = true;
-  document.querySelectorAll("button").forEach((b) => b.disabled = true);
+  ++readID;
+  controls(false);
+  setText("save-result", "Sending…");
   try {
-    const r = await fn();
-    toast(r.message || okMsg || "Done");
+    const r = await api(path, payload);
+    setText("save-result", r.message);
+    $("#save-result").style.color = "var(--green)";
+    toast(r.message);
   } catch (e) {
-    toast(e.message || "Action failed", true);
+    const reason = "Action not confirmed. " + e.message;
+    setText("save-result", reason);
+    $("#save-result").style.color = "var(--red)";
+    toast(reason, true);
+    render(snapshot);
   } finally {
+    await refresh(true);
     busy = false;
-    document.querySelectorAll("button").forEach((b) => b.disabled = false);
-    refresh();
   }
 }
 
 document.querySelectorAll(".method").forEach((el) => {
-  el.addEventListener("click", () => act(() => api("/api/method", { method: el.dataset.method }), "Route switch requested"));
+  el.addEventListener("click", () => act("/api/method", {method: el.dataset.method, previous: snapshot.desired}));
 });
+function saveFeature(key, value) {
+  return act("/api/features", {key, value, revision:snapshot.revision});
+}
 document.querySelectorAll("[data-feature]").forEach((el) => {
-  el.addEventListener("change", () => act(() => api("/api/features", { key: el.dataset.feature, value: el.checked }), "Feature updated"));
+  el.addEventListener("change", () => saveFeature(el.dataset.feature, el.checked));
 });
-$("#engine").addEventListener("change", () => act(() => api("/api/features", { key: "recovery_engine", value: $("#engine").value }), "Recovery mode updated"));
-$("#rotate").addEventListener("click", () => act(() => api("/api/rotate", {}), "New exit requested"));
-$("#resume").addEventListener("click", () => act(() => api("/api/resume", {}), "Resume requested"));
-$("#clear").addEventListener("click", () => act(() => api("/api/clear-lockout", {}), "Lockout rows cleared"));
+$("#engine").addEventListener("change", () => saveFeature("recovery_engine", $("#engine").value));
+$("#rotate").addEventListener("click", () => act("/api/rotate"));
+$("#resume").addEventListener("click", () => act("/api/resume"));
+$("#clear").addEventListener("click", () => act("/api/clear-lockout"));
 
 (async () => {
   try {
@@ -432,40 +555,54 @@ $("#clear").addEventListener("click", () => act(() => api("/api/clear-lockout", 
 """
 
 
+PAGE = PAGE.replace('  <div class="footer">', (HERE / "diagnostics.html").read_text(encoding="utf-8") + '\n  <div class="footer">')
+
+
 class Panel:
     def __init__(self, guard: quota_guard.Guard, port: int, engine_admin: str = "") -> None:
         self.guard = guard
         self.port = port
-        self.engine_admin = engine_admin
+        self.dashboard = diagnostics.Dashboard(guard)
+        self.engine_admin = engine_admin if re.fullmatch(
+            r"http://(?:127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}/?", engine_admin) else ""
         self.lock = threading.Lock()
         self.switching = False
         self.last_action = ""
+        self.feature_lock = threading.Lock()
 
     def _background(self, label: str, fn) -> None:
         def run() -> None:
             try:
-                fn()
-            except Exception as exc:  # keep the panel alive
-                self.guard.log(f"{label}: {type(exc).__name__}: {exc}")
+                outcome = fn()
+            except Exception as exc:
+                outcome = "Action failed. Inspect the guard log."
+                self.guard.log(f"panel: action failed ({type(exc).__name__})")
             finally:
                 with self.lock:
+                    self.last_action = outcome
                     self.switching = False
         with self.lock:
+            if self.switching:
+                raise ValueError("An action is already running. Wait for it to finish.")
             self.switching = True
             self.last_action = label
         threading.Thread(target=run, daemon=True).start()
 
-    def switch_method(self, method: str) -> None:
-        def run() -> None:
-            ok = self.guard.switch_method(method)
-            self.guard.log(f"panel: method={method} {'ready' if ok else 'failed'}")
-        self._background(f"switching to {method}", run)
+    def saved_features(self):
+        path = self.guard.gw / "features.json"
+        raw = quota_guard.read_json(path, None) if path.exists() else {}
+        if (not isinstance(raw, dict)
+                or any(k in raw and type(raw[k]) is not bool for k in quota_guard.BOOL_KEYS)
+                or str(raw.get("recovery_engine", "off")).strip().lower() not in quota_guard.ENGINES):
+            raise ValueError("Invalid features.json. Restore it before changing features.")
+        return raw
 
-    def apply_features(self, raw: dict[str, Any]) -> dict[str, Any]:
+    def apply_features(self, raw: dict[str, Any], revision=None) -> dict[str, Any]:
         path = self.guard.features_path
-        current = quota_guard.read_json(path, {})
-        if not isinstance(current, dict):
-            current = {}
+        current = self.saved_features()
+        before = quota_guard.normalize_features(current)
+        if revision is not None and diagnostics.revision(before) != revision:
+            raise diagnostics.Conflict("Features changed elsewhere. Check the refreshed values.")
         for key, value in raw.items():
             if key in quota_guard.BOOL_KEYS:
                 if not isinstance(value, bool):
@@ -474,22 +611,80 @@ class Panel:
                 if str(value).strip().lower() not in quota_guard.ENGINES:
                     raise ValueError("recovery_engine must be switchback, infinite, or off")
             else:
-                raise ValueError(f"unknown feature: {key}")
-        before = quota_guard.normalize_features(current)
-        merged = dict(current)
-        merged.update(raw)
-        saved = quota_guard.save_features(path, merged)
-        restart = any(before.get(k) != saved.get(k) for k in ("warp_pool", "tor_fallback"))
-        if restart:
-            self._background("applying network features", lambda: self.guard.restart_gateway(force=True))
+                raise ValueError("Unknown feature.")
+        saved = quota_guard.normalize_features({**current, **raw})
+        if saved != before or not path.exists():
+            merged = {**current, **saved}
+            if any(before[k] != saved[k] for k in ("warp_pool", "tor_fallback")):
+                merged["_network_saved_ns"] = time.time_ns()
+            quota_guard.write_json(path, merged)
+            if self.saved_features() != merged:
+                raise diagnostics.Conflict("Feature save could not be verified.")
         return saved
 
+    def route(self, name):
+        try:
+            value = (self.guard.gw / name).read_text().strip()
+            return value if value in ("auto", "tor", "direct", "custom") else "unknown"
+        except (OSError, ValueError):
+            return "unknown"
+
+    def save_method(self, method, previous=None):
+        current = self.route("egress-method")
+        if previous is not None and previous != current:
+            raise diagnostics.Conflict("Route preference changed elsewhere. Check the refreshed values.")
+        if current != method:
+            self.guard._set_method(method)
+        if self.route("egress-method") != method:
+            raise diagnostics.Conflict("Route preference could not be verified.")
+        net = diagnostics.network(self.guard.gw)
+        return (net["launch_method"] or self.route("egress-method.active")) != method
+
+    def network_pending(self):
+        raw = quota_guard.read_json(self.guard.gw / "features.json", {})
+        stamp = raw.get("_network_saved_ns") if isinstance(raw, dict) else None
+        marker = self.guard.gw / "features.active"
+        net = diagnostics.network(self.guard.gw)
+        if net.get("pid"):
+            rows = diagnostics.activation(net, self.route("egress-method"),
+                                          quota_guard.normalize_features(raw), True)
+            return any(row["state"] == "pending" for row in rows.values())
+        # Older clients use the save acknowledgement even if /proc is unavailable.
+        # Only the status endpoint reports health-checked activation.
+        if type(stamp) is not int:
+            return False
+        try:
+            if marker.stat().st_mtime_ns < stamp:
+                return True
+        except OSError:
+            return True
+        flags = quota_guard.read_json(marker, {})
+        return isinstance(flags, dict) and any(
+            k in flags and flags[k] != raw.get(k) for k in ("warp_pool", "tor_fallback"))
+
     def status(self) -> dict[str, Any]:
-        data = self.guard.status_snapshot()
+        data = diagnostics.public_status(self.guard.status_snapshot())
         with self.lock:
             data["switching"] = self.switching
             data["last_action"] = self.last_action
         data["port"] = self.port
+        with self.feature_lock:
+            data["network"] = diagnostics.network(self.guard.gw)
+            data["method"] = data["network"]["launch_method"] or self.route("egress-method.active")
+            data["desired"] = self.route("egress-method")
+            try:
+                data["features"] = quota_guard.normalize_features(self.saved_features())
+                data["revision"] = diagnostics.revision(data["features"])
+            except ValueError as exc:
+                data["feature_error"] = str(exc)
+            gateway = data.get("gateway") or {}
+            ready = gateway.get("ready") is True and gateway.get("status") == "ok"
+            data["activation"] = diagnostics.activation(
+                data["network"], data["desired"], data["features"] if "revision" in data else {}, ready)
+            data["network_pending"] = any(row["state"] == "pending" for row in data["activation"].values())
+        data["can_resume"] = bool(self.guard.db and self.guard.db.is_file()
+                                   and getattr(self.guard, "binary", None) and self.guard.binary.is_file())
+        data["custom_available"] = self.guard.custom_available()
         return data
 
 
@@ -504,8 +699,8 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def _allowed(self) -> bool:
-        host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
-        if host not in ("127.0.0.1", "localhost", "::1"):
+        host = (self.headers.get("Host") or "").lower()
+        if not re.fullmatch(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?", host):
             return False
         origin = self.headers.get("Origin")
         if origin:
@@ -537,18 +732,16 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, data: Any) -> None:
         self._send(code, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8")
 
-    def _read_json(self) -> dict[str, Any]:
+    def _read_json(self):
         try:
-            length = int(self.headers.get("Content-Length", "0") or 0)
-        except ValueError:
-            length = 0
-        if length <= 0 or length > 65536:
-            return {}
-        try:
-            data = json.loads(self.rfile.read(length).decode("utf-8", "replace"))
-            return data if isinstance(data, dict) else {}
-        except (ValueError, OSError):
-            return {}
+            length = int(self.headers.get("Content-Length", "0"))
+            if 0 < length <= 65536 and "Transfer-Encoding" not in self.headers:
+                data = json.loads(self.rfile.read(length).decode("utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except (ValueError, RecursionError, OSError):
+            pass
+        return None
 
     def do_GET(self) -> None:
         if not self._allowed():
@@ -561,8 +754,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self._json(200, {"ok": True, "pid": os.getpid()})
             return
+        if path == "/api/diagnostics":
+            self._diagnostics()
+            return
         if path == "/api/status":
-            self._json(200, self.panel.status())
+            try:
+                status = self.panel.status()
+            except Exception:
+                self._json(500, {"error": "Cannot read status. Check panel logs and file permissions."})
+                return
+            self._json(200, status)
             return
         if path == "/api/meta":
             self._json(200, {"engine_admin": self.panel.engine_admin, "pid": os.getpid()})
@@ -572,12 +773,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(404, {"error": "not found"})
 
+    def _diagnostics(self, body=None):
+        try:
+            dashboard = self.panel.dashboard
+            result = dashboard.snapshot() if body is None else dashboard.save(body)
+        except diagnostics.Conflict as exc:
+            self._json(409, {"error": str(exc)})
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+        except Exception:
+            self._json(500, {"error": "Cannot read or save diagnostics. Check local storage and permissions."})
+        else:
+            self._json(200, result)
+
     def do_POST(self) -> None:
         if not self._allowed():
             self._json(403, {"error": "loopback access only"})
             return
         path = self.path.split("?", 1)[0]
+        if self.headers.get_content_type() != "application/json":
+            self._json(415, {"error": "Expected application/json"})
+            return
         body = self._read_json()
+        if body is None:
+            self._json(400, {"error": "Expected a valid JSON object up to 64 KiB."})
+            return
+        if path == "/api/diagnostics":
+            self._diagnostics(body)
+            return
         try:
             if path == "/api/method":
                 method = str(body.get("method", "")).strip().lower()
@@ -585,8 +808,10 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("unknown method")
                 if method == "custom" and not self.panel.guard.custom_available():
                     raise ValueError("custom method needs a custom proxy in config.json")
-                self.panel.switch_method(method)
-                self._json(202, {"ok": True, "message": f"Switching to {method}…"})
+                with self.panel.feature_lock:
+                    pending = self.panel.save_method(method, body.get("previous"))
+                self._json(200, {"ok": True, "desired": method, "network_pending": pending,
+                                 "message": "Route saved. Check Gateway activation."})
                 return
             if path == "/api/features":
                 if "features" in body and isinstance(body["features"], dict):
@@ -597,35 +822,65 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("missing feature key")
                 if not patch:
                     raise ValueError("empty feature patch")
-                saved = self.panel.apply_features(patch)
-                self._json(200, {"ok": True, "features": saved, "message": "Feature updated"})
+                with self.panel.feature_lock:
+                    saved = self.panel.apply_features(patch, body.get("revision"))
+                    pending = self.panel.network_pending()
+                message = "Saved. Guard reads changes on the next check."
+                if "session_strip" in patch:
+                    if diagnostics.network(self.panel.guard.gw)["strip_bound"]:
+                        message = "Saved. Proxy reads this on the next request."
+                    else:
+                        message = "Saved. Proxy has no verified feature binding. Activation pending."
+                if {"warp_pool", "tor_fallback"} & patch.keys():
+                    message = "Auto preference saved. Check Gateway activation."
+                self._json(200, {"ok": True, "features": saved, "network_pending": pending, "message": message})
                 return
             if path == "/api/rotate":
-                self.panel._background("rotating egress", self.panel.guard.rotate_now)
-                self._json(202, {"ok": True, "message": "New exit requested"})
+                def rotate():
+                    if self.panel.guard.current_method() != "tor":
+                        return "Route changed. Tor rotation cancelled."
+                    return "Tor exit changed." if self.panel.guard.rotate_tor() else "No new Tor exit confirmed."
+                if self.panel.route("egress-method.active") != "tor" or not self.panel.guard.tor_running():
+                    raise diagnostics.Conflict("Only an active Tor route can rotate without a gateway restart.")
+                self.panel._background("Rotating Tor…", rotate)
+                self._json(202, {"ok": True, "message": "Tor rotation requested."})
                 return
             if path == "/api/clear-lockout":
                 count = self.panel.guard.clear_lockout()
                 self._json(200, {"ok": True, "count": count, "message": f"Cleared {count} lockout row(s)"})
                 return
             if path == "/api/resume":
-                def run() -> None:
-                    self.panel.guard.resume_sessions(limit=3, force=True)
-                self.panel._background("resuming stuck chats", run)
-                self._json(202, {"ok": True, "message": "Resume requested"})
+                def resume():
+                    count = self.panel.guard.resume_sessions(limit=3, force=True)
+                    return f"Resumed {count} chat(s)." if count else "No continuation completed. Check activity."
+                self.panel._background("Resuming chats…", resume)
+                self._json(202, {"ok": True, "message": "Resume requested."})
                 return
             if path == "/api/restart":
-                self.panel._background("restarting gateway", lambda: self.panel.guard.restart_gateway(force=True))
-                self._json(202, {"ok": True, "message": "Gateway restart requested"})
-                return
+                raise diagnostics.Conflict("Gateway restart is unavailable from this panel.")
             self._json(404, {"error": "not found"})
+        except diagnostics.Conflict as exc:
+            self._json(409, {"error": str(exc)})
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
         except Exception as exc:
-            self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            self._json(500, {"error": "Action failed. Inspect the local service log."})
 
 
 def build_server(panel: Panel, requested: int) -> ThreadingHTTPServer:
+    inherited = os.environ.pop("ASANAGI_LISTEN_FD", "")
+    if inherited:
+        listener = socket.socket(fileno=int(inherited))
+        if (listener.getsockname() != ("127.0.0.1", requested)
+                or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+            raise ValueError("wrong panel listener")
+        server = ThreadingHTTPServer(listener.getsockname(), Handler, bind_and_activate=False)
+        server.socket.close()
+        server.socket = listener
+        server.server_name, server.server_port = listener.getsockname()
+        server.panel = panel
+        panel.port = server.server_port
+        return server
     candidates = [requested] + [p for p in range(requested + 1, requested + 20)]
     last: OSError | None = None
     for port in candidates:
@@ -636,7 +891,7 @@ def build_server(panel: Panel, requested: int) -> ThreadingHTTPServer:
             server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
             server.daemon_threads = True
             server.panel = panel  # type: ignore[attr-defined]
-            panel.port = port
+            panel.port = server.server_port
             return server
         except OSError as exc:
             last = exc
