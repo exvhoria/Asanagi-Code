@@ -21,6 +21,30 @@ LAUNCH_LOG="$GW/gateway-launch.log"
 LOCK_FILE="$GW/gateway-launch.lock"
 TOR_MANAGER="$GW/tor-manager.sh"
 TOR_CFG_MARK="$GW/tor-config-updated"
+METHOD_FILE="$GW/egress-method"
+METHOD_ACTIVE="$GW/egress-method.active"
+TOR_PROXY_URL="socks5h://127.0.0.1:9050"
+
+desired_egress_method() {
+    local m=""
+    [ -r "$METHOD_FILE" ] && m=$(tr -d '[:space:]' < "$METHOD_FILE" 2>/dev/null || true)
+    case "$m" in
+        auto|tor|direct|custom) printf '%s\n' "$m" ;;
+        *) printf 'auto\n' ;;
+    esac
+}
+active_egress_method() {
+    local m=""
+    [ -r "$METHOD_ACTIVE" ] && m=$(tr -d '[:space:]' < "$METHOD_ACTIVE" 2>/dev/null || true)
+    case "$m" in
+        auto|tor|direct|custom) printf '%s\n' "$m" ;;
+        *) printf 'auto\n' ;;
+    esac
+}
+gw_healthz() {
+    curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null \
+        | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
+}
 
 # Native Termux has no readable /etc/resolv.conf, so Go's pure resolver falls
 # back to [::1]:53. Run the gateway inside the Ubuntu proot instead -- but keep
@@ -30,15 +54,15 @@ if [ "${ASANAGI_PROOT_CHILD:-0}" != "1" ] && [ ! -e /run/systemd/resolve/stub-re
    && command -v proot-distro >/dev/null 2>&1; then
     case "${1:-start}" in
         start)
-            if curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null \
-               | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then
+            # Only short-circuit when the running gateway already matches the
+            # requested egress method; otherwise re-enter PRoot to switch.
+            if gw_healthz && [ "$(active_egress_method)" = "$(desired_egress_method)" ]; then
                 exit 0
             fi
             setsid nohup env ASANAGI_PROOT_CHILD=1 proot-distro login ubuntu -- \
                 bash "$0" start 9>&- </dev/null >> "$LAUNCH_LOG" 2>&1 &
             for _ in $(seq 1 90); do
-                if curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null \
-                   | jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1; then
+                if gw_healthz && [ "$(active_egress_method)" = "$(desired_egress_method)" ]; then
                     exit 0
                 fi
                 sleep 2
@@ -54,6 +78,49 @@ fi
 exec 9>"$LOCK_FILE"
 flock -w 60 9 || { printf 'gateway-launch: another launch in progress\n' >&2; exit 1; }
 say() { printf '[launch %s] %s\n' "$(date '+%F %T %Z')" "$*" >> "$LAUNCH_LOG"; }
+
+# Build a runtime config copy for a non-default egress method. config.json
+# itself is never modified here; the engine reads the method copy instead.
+write_method_config() {
+    local kind="$1" out="$2"
+    python3 - "$CFG" "$out" "$kind" "$TOR_PROXY_URL" <<'PY'
+import json, os, sys
+src, out, kind, tor_url = sys.argv[1:5]
+try:
+    c = json.load(open(src))
+except Exception as exc:
+    print(f"cannot read config: {exc}", file=sys.stderr)
+    sys.exit(1)
+warp = c.setdefault('warp', {})
+if kind == 'tor':
+    warp['enabled'] = False
+    c['proxies'] = [tor_url]
+elif kind == 'direct':
+    warp['enabled'] = False
+    c['proxies'] = ['direct']
+elif kind == 'custom':
+    warp['enabled'] = False
+    raw = c.get('proxies') if isinstance(c.get('proxies'), list) else []
+    custom = [
+        p for p in raw
+        if isinstance(p, str) and p
+        and p != 'direct'
+        and p not in (tor_url, 'socks5://127.0.0.1:9050')
+    ]
+    if not custom:
+        print('custom proxy method requires at least one custom proxy', file=sys.stderr)
+        sys.exit(3)
+    c['proxies'] = custom
+else:
+    print(f"unsupported egress method: {kind}", file=sys.stderr)
+    sys.exit(2)
+tmp = out + '.tmp'
+with open(tmp, 'w') as fh:
+    json.dump(c, fh, indent=2)
+os.chmod(tmp, 0o600)
+os.replace(tmp, out)
+PY
+}
 
 # --- 1. resolver ------------------------------------------------------------
 RESOLV_PRIVATE="$GW/resolv.conf"
@@ -121,7 +188,7 @@ is_gw_pid() {
         if [ "$found" -eq 1 ]; then
             case "$arg" in
                 "$CFG"|config.json|./config.json) return 0 ;;
-                config.direct-*.json|./config.direct-*.json|*/config.direct-*.json|config.phone-warp.json|*/config.phone-warp.json) return 0 ;;
+                config.direct-*.json|./config.direct-*.json|*/config.direct-*.json|config.method-*.json|./config.method-*.json|*/config.method-*.json|config.phone-warp.json|*/config.phone-warp.json) return 0 ;;
                 *) return 1 ;;
             esac
         fi
@@ -251,6 +318,7 @@ case "${1:-start}" in
     stop)
         stop_gateway
         stop_proxy
+        rm -f "$METHOD_ACTIVE"
         if [ -f "$TOR_MANAGER" ]; then
             bash "$TOR_MANAGER" stop 2>&1 9>&- | while IFS= read -r line; do say "$line"; done
         fi
@@ -266,22 +334,58 @@ esac
 [ -r "$CFG" ] || { say "missing config $CFG"; exit 1; }
 ensure_resolver || exit 1
 
+DESIRED_METHOD="$(desired_egress_method)"
+ACTIVE_METHOD="$(active_egress_method)"
+
+# Method-specific egress profiles: build a runtime copy of config.json with
+# warp.enabled=false and the proxies forced for the chosen method.
+ACTIVE_CFG="$CFG"
+case "$DESIRED_METHOD" in
+    tor)
+        if ! write_method_config tor "$GW/config.method-tor.json"; then
+            say "FAILED: cannot write Tor-only egress config"
+            exit 1
+        fi
+        ACTIVE_CFG="$GW/config.method-tor.json"
+        say "egress method: tor-only (SOCKS5 $TOR_PROXY_URL)" ;;
+    direct)
+        if ! write_method_config direct "$GW/config.method-direct.json"; then
+            say "FAILED: cannot write direct-only egress config"
+            exit 1
+        fi
+        ACTIVE_CFG="$GW/config.method-direct.json"
+        say "egress method: direct-only (no WARP, no proxy)" ;;
+    custom)
+        if ! write_method_config custom "$GW/config.method-custom.json"; then
+            say "FAILED: custom egress method needs at least one custom proxy in config.json proxies[]"
+            exit 1
+        fi
+        ACTIVE_CFG="$GW/config.method-custom.json"
+        say "egress method: custom proxies only" ;;
+    *)
+        say "egress method: auto (WARP pool + Tor/custom fallback)" ;;
+esac
+
 # openhop-style fallback: keep Tor ready so the engine can fall back from an
-# exhausted WARP pool to the explicitly enabled Tor SOCKS proxy.
-if [ -f "$TOR_MANAGER" ]; then
-    bash "$TOR_MANAGER" start 2>&1 9>&- | while IFS= read -r line; do say "$line"; done
+# exhausted WARP pool to the explicitly enabled Tor SOCKS proxy. Tor is only
+# needed for the auto and tor-only egress methods.
+if [ "$DESIRED_METHOD" = "auto" ] || [ "$DESIRED_METHOD" = "tor" ]; then
+    if [ -f "$TOR_MANAGER" ]; then
+        bash "$TOR_MANAGER" start 2>&1 9>&- | while IFS= read -r line; do say "$line"; done
+    fi
 fi
 
 # Phone-level Cloudflare WARP VPN: do NOT run our own WARP pool on top of it.
 # Both lanes share the same Cloudflare exit quota and burn every free bucket
 # together; WARP verification also times out inside the VPN. Keep config.json
-# untouched and use a stable runtime copy with WARP disabled.
-ACTIVE_CFG="$CFG"
-TRACE=$(curl -fsS --max-time 5 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
-if printf '%s' "$TRACE" | grep -q '^warp=on'; then
-    date +%s > "$GW/system-warp.active"
-    ACTIVE_CFG="$GW/config.phone-warp.json"
-    python3 - "$CFG" "$ACTIVE_CFG" <<'PY'
+# untouched and use a stable runtime copy with WARP disabled. Only applies to
+# the auto method; explicit methods already pin their egress.
+if [ "$DESIRED_METHOD" = "auto" ]; then
+    TRACE=$(curl -fsS --max-time 5 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)
+    if printf '%s' "$TRACE" | grep -q '^warp=on'; then
+        date +%s > "$GW/system-warp.active"
+        ACTIVE_CFG="$GW/config.phone-warp.json"
+        python3 - "$CFG" "$ACTIVE_CFG" <<'PY'
 import json, os, sys
 c = json.load(open(sys.argv[1]))
 c.setdefault('warp', {})['enabled'] = False
@@ -289,20 +393,33 @@ with open(sys.argv[2], 'w') as f:
     json.dump(c, f, indent=2)
 os.chmod(sys.argv[2], 0o600)
 PY
-    say "system WARP VPN active -> gateway runs direct-only (config.json untouched)"
-else
-    rm -f "$GW/system-warp.active"
+        say "system WARP VPN active -> gateway runs direct-only (config.json untouched)"
+    else
+        rm -f "$GW/system-warp.active"
+    fi
 fi
 
+METHOD_RESTARTED=0
 if healthy; then
-    if [ -f "$TOR_CFG_MARK" ]; then
+    if [ "$ACTIVE_METHOD" != "$DESIRED_METHOD" ]; then
+        say "egress method changed (${ACTIVE_METHOD} -> ${DESIRED_METHOD}); restarting gateway"
+        stop_gateway || true
+        stop_proxy || true
+        METHOD_RESTARTED=1
+    elif [ "$DESIRED_METHOD" = "auto" ] && [ -f "$TOR_CFG_MARK" ]; then
         rm -f "$TOR_CFG_MARK"
         say "Tor fallback proxy newly added to config; restarting gateway to load it"
         stop_gateway || true
         stop_proxy || true
+        METHOD_RESTARTED=1
     else
+        rm -f "$TOR_CFG_MARK"
         n=$(gw_pids | wc -l)
-        if [ "$n" -le 1 ]; then say "already healthy (single instance)"; exit 0; fi
+        if [ "$n" -le 1 ]; then
+            printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+            say "already healthy (single instance, method=$DESIRED_METHOD)"
+            exit 0
+        fi
         say "healthy but $n instances -> pruning extras"
         cur=$(cat "$PID_FILE" 2>/dev/null || true)
         for p in $(gw_pids); do
@@ -311,16 +428,28 @@ if healthy; then
             sleep 1
             is_gw_pid "$p" && kill -KILL "$p" 2>/dev/null || true
         done
+        printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
         exit 0
     fi
 fi
 
-# Engine alive behind a dead/hung strip proxy: just revive the proxy.
-if engine_healthy && { ! strip_running || ! healthy; }; then
+# Method switch requested while the gateway is degraded (e.g. strip proxy down
+# with the old engine still alive): stop the old engine before starting new.
+if [ "$METHOD_RESTARTED" -eq 0 ] && [ "$(active_egress_method)" != "$DESIRED_METHOD" ]; then
+    say "egress method changed ($(active_egress_method) -> $DESIRED_METHOD); restarting gateway"
+    stop_gateway || true
+    stop_proxy || true
+fi
+
+# Engine alive behind a dead/hung strip proxy: just revive the proxy, but only
+# when the running engine belongs to the requested egress method.
+if [ "$(active_egress_method)" = "$DESIRED_METHOD" ] \
+   && engine_healthy && { ! strip_running || ! healthy; }; then
     say "engine healthy but strip proxy down; reviving proxy"
     stop_proxy || true
     if start_proxy && healthy; then
-        say "READY (strip proxy revived)"
+        printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+        say "READY (strip proxy revived, method=$DESIRED_METHOD)"
         exit 0
     fi
 fi
@@ -343,15 +472,18 @@ keep_alive() {
     while kill -0 "$pid" 2>/dev/null; do sleep 60; done
 }
 if start_once "$ACTIVE_CFG"; then
-    say "READY"
+    printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+    say "READY (method=$DESIRED_METHOD)"
     rm -f "$TOR_CFG_MARK"
     [ "${ASANAGI_PROOT_CHILD:-0}" = "1" ] && keep_alive
     exit 0
 fi
 
 # WARP-init failure fallback WITHOUT touching config.json: use a temp copy.
-TMP_CFG="$GW/config.direct-runtime.json"
-if python3 - "$CFG" "$TMP_CFG" <<'PY'
+# Only the auto method runs WARP; explicit methods already run with warp off.
+if [ "$DESIRED_METHOD" = "auto" ]; then
+    TMP_CFG="$GW/config.direct-runtime.json"
+    if python3 - "$CFG" "$TMP_CFG" <<'PY'
 import json, os, sys
 c = json.load(open(sys.argv[1]))
 c.setdefault('warp', {})['enabled'] = False
@@ -359,13 +491,15 @@ with open(sys.argv[2], 'w') as f:
     json.dump(c, f, indent=2)
 os.chmod(sys.argv[2], 0o600)
 PY
-then
-    say "retrying with temporary direct-only config (config.json untouched)"
-    if start_once "$TMP_CFG"; then
-        rm -f "$GW"/config.direct-[0-9]*.json 2>/dev/null || true
-        rm -f "$TOR_CFG_MARK"
-        say "READY (direct fallback)"
-        exit 0
+    then
+        say "retrying with temporary direct-only config (config.json untouched)"
+        if start_once "$TMP_CFG"; then
+            rm -f "$GW"/config.direct-[0-9]*.json 2>/dev/null || true
+            rm -f "$TOR_CFG_MARK"
+            printf '%s\n' "$DESIRED_METHOD" > "$METHOD_ACTIVE" 2>/dev/null || true
+            say "READY (direct fallback)"
+            exit 0
+        fi
     fi
 fi
 say "FAILED"

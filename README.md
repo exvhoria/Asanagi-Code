@@ -22,6 +22,33 @@ The installer automatically: installs dependencies (python, jq, util-linux, patc
 
 Then just run: **`asanagi`**
 
+### Launcher methods
+
+`asanagi` is one unified launcher for native Termux and PRoot (installed as
+`asanagi` and `opencode-asanagi`). An interactive launch asks which connection
+method to use; pressing Enter picks the default Gateway:
+
+| Choice | Method | Egress |
+|---|---|---|
+| `1` (default) | Gateway | WARP IPv6 pool + Tor/custom proxy fallback (`:8123`) |
+| `2` | Gateway · Tor only | Tor SOCKS5 `127.0.0.1:9050` only |
+| `3` | Gateway · Direct only | no WARP, no proxy |
+| `4` | Gateway · Custom proxy | only custom entries in `proxies[]` (besides `direct`/Tor) |
+| `5` | Dual Gateway | Gateway + OpenRouter bridge (`:8085`) |
+| `6` | Direct | no gateway (`opencode.json`) |
+| `q` | Quit | |
+
+Non-interactive calls and subcommands (`serve`, `run`, `--version`, `doctor`,
+...) skip the menu and use Gateway by default. Scripts can pick a method with
+`asanagi --method gateway|tor|direct|custom|dual|off` (or `ASANAGI_MODE`);
+legacy `-1` (Gateway), `-2` (Dual) and `-0`/`--direct` (no gateway) still work.
+The desired egress method is stored in `~/.opencode-proxy/egress-method`;
+`gateway-launch.sh` writes runtime configs (`config.method-tor.json`,
+`config.method-direct.json`, `config.method-custom.json`) without touching
+`config.json`, restarts the engine when the method changes, and records the
+running method in `~/.opencode-proxy/egress-method.active`. Tor is started only
+for the auto and Tor-only methods.
+
 ### Optional: test inside PRoot
 
 Asanagi Code is designed to run **natively in Termux without PRoot**. PRoot mode exists for testing and installs the CLI only — it reuses the gateway running in Termux and **never replaces the distro's original `opencode`**:
@@ -31,7 +58,7 @@ proot-distro login ubuntu
 bash "/storage/emulated/0/Asanagi Code/install.sh"
 ```
 
-The launcher is installed as **`asanagi`** (and `opencode-asanagi`). The gateway on `127.0.0.1:8123` must already be running in Termux (`opencode-proxy start`). For the full installation, use native Termux.
+The same unified launcher is installed as **`asanagi`** (and `opencode-asanagi`). It treats the gateway on `127.0.0.1:8123` as shared with Termux, can start or repair it automatically via `gateway-launch.sh`, and method choices made from PRoot apply to that Termux gateway. For the full installation, use native Termux.
 
 Native Termux is the supported mode. PRoot remains available as an optional, best-effort alternative: its launcher changes to a real home directory before `asanagi serve`, but the `compare_paths2` abort comes from PRoot 5.1.107.101's own path canonicalizer, not from Asanagi/OpenCode, so it cannot be fully fixed here. If you need stability, run natively. Android group-ID warnings are registered automatically during a PRoot install; for an already-installed distro, run `bash scripts/fix-proot-groups.sh` once in Termux and restart the PRoot session.
 
@@ -44,8 +71,11 @@ It checks that a readable `/etc/resolv.conf` (or the Termux resolver, made
 readable without changing its contents) exists before starting Go, so the pure
 Go resolver cannot fall back to `[::1]:53`. It starts one detached gateway
 (`setsid`), tracks the exact PID, checks port 8123 ownership, is idempotent, and
-never edits `config.json`. `repair-gateway.sh`, `watchdog.sh`, `opencode-proxy`,
-`start-native.sh`, `start-gateway-auto.sh` and `stop-native.sh` all delegate to it.
+never edits `config.json` (method profiles are generated as runtime
+`config.method-*.json` copies). It also switches egress methods when the desired
+method in `egress-method` differs from `egress-method.active`.
+`repair-gateway.sh`, `watchdog.sh`, `opencode-proxy`, `start-native.sh`,
+`start-gateway-auto.sh` and `stop-native.sh` all delegate to it.
 
 Calling `asanagi` now runs a preflight for you: it starts any missing watchdog/keeper/healer, tests `/healthz`, applies `repair-gateway.sh` automatically when the gateway is down or degraded, and refreshes the provider's model list from the gateway's live catalog (`scripts/sync-models.sh`) so retired models are never offered. You should not need to run any repair script by hand. PRoot mode additionally applies the Android group-ID fix at launch.
 
@@ -132,7 +162,8 @@ The opencode.ai free tier meters usage **per session id + egress**. This gateway
 | Path | Purpose |
 |---|---|
 | `install.sh` | One-shot installer (native Termux; PRoot test mode) |
-| `asanagi-launcher` | Main launcher (menu, banner, farewell screen) |
+| `asanagi-launcher` | Unified launcher for Termux & PRoot (method menu, gateway auto-start, banner, farewell screen) |
+| `gateway/gateway-launch.sh` | Authoritative gateway launcher (resolver, PID lock, egress method profiles) |
 | `gateway/opencode-proxy` | Gateway CLI manager (start/stop/status/logs) |
 | `gateway/watchdog.sh` | 24/7 supervisor (auto-restart + 429-storm healing) |
 | `gateway/config.example.json` | Gateway config template (WARP + Tor/custom proxy fallback) |

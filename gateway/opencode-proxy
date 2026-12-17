@@ -37,6 +37,9 @@ is_gateway_pid() {
                 config.json|./config.json)
                     cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || return 1
                     [ "$cwd" = "$BASE_DIR" ]; return $? ;;
+                config.method-*.json|./config.method-*.json|*/config.method-*.json|\
+                config.direct-*.json|./config.direct-*.json|*/config.direct-*.json|\
+                config.phone-warp.json|*/config.phone-warp.json) return 0 ;;
                 *) return 1 ;;
             esac
         fi

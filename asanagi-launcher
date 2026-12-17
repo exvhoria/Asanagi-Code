@@ -1,8 +1,18 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/usr/bin/env bash
 # ============================================================================
-#  Asanagi Code v2.0 launcher — official OpenCode v2 (musl) on Termux
-#  Modes: [1] Unlimited Gateway (free)  [2] +OpenRouter  [0] direct/no gateway
+#  Asanagi Code — unified launcher (native Termux + PRoot)
+#  One launcher for every environment. Interactive launch asks which method
+#  to use; the default is Gateway.
+#
+#  Methods:
+#    [1] Gateway            WARP IPv6 pool + Tor/custom fallback (:8123)
+#    [2] Gateway Tor only   force Tor SOCKS5 egress (127.0.0.1:9050)
+#    [3] Gateway Direct     force direct egress (no WARP, no proxy)
+#    [4] Gateway Custom     use only custom proxies[] from config.json
+#    [5] Dual Gateway       Gateway + OpenRouter bridge (:8085)
+#    [6] Direct             no gateway (opencode.json)
 #  Also: doctor | repair | update | kill | uninstall | -1 | -2 | -0
+#        --method gateway|tor|direct|custom|dual|off
 #  Rollback to the v1 stack: opencode-v1
 # ============================================================================
 set -e
@@ -10,34 +20,60 @@ set -e
 # Sanitize the dynamic-loader env FIRST — before any binary invocation.
 # Termux shells export LD_PRELOAD=libtermux-exec-ld-preload.so (a bionic
 # hook) and legacy glibc-era installs may leave LD_LIBRARY_PATH behind; the
-# musl loader chokes on both. The binary carries its own rpath ($PREFIX/lib)
-# so it needs neither, and a clean env keeps bionic programs (python3, jq)
-# spawned from agent shells working too.
+# musl loader chokes on both. A clean env keeps bionic programs spawned from
+# agent shells working too.
 unset LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT
 
-PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
-# Resolve one installation even when invoked from a PRoot shell.
 THOME="/data/data/com.termux/files/home"
-[ "$HOME" = "$THOME" ] || { PROOT_MODE=1; HOME="$THOME"; export HOME; }
-PREFIX="/data/data/com.termux/files/usr"
-LIBEXEC="$PREFIX/libexec/asanagi"
-BIN="$LIBEXEC/asanagi-v2-musl.bin"
+TERMUX_PREFIX="/data/data/com.termux/files/usr"
+
+# ---- environment detection: one launcher for Termux and PRoot --------------
+ENV_MODE="termux"
+if [ "$(uname -o 2>/dev/null || true)" != "Android" ] \
+   && [ -x /usr/local/libexec/asanagi/asanagi-v2-musl.bin ]; then
+    ENV_MODE="proot"
+fi
+
+if [ "$ENV_MODE" = "proot" ]; then
+    PREFIX="${PREFIX:-$TERMUX_PREFIX}"
+    LIBEXEC="/usr/local/libexec/asanagi"
+    BIN="$LIBEXEC/asanagi-v2-musl.bin"
+    MUSL_LOADER="$LIBEXEC/runtime/ld-musl-aarch64.so.1"
+    USE_NETPROXY=0
+else
+    if [ "${HOME:-}" != "$THOME" ] && [ -d "$THOME" ]; then
+        HOME="$THOME"
+        export HOME
+    fi
+    PREFIX="$TERMUX_PREFIX"
+    LIBEXEC="$PREFIX/libexec/asanagi"
+    BIN="$LIBEXEC/asanagi-v2-musl.bin"
+    MUSL_LOADER="$PREFIX/lib/ld-musl-aarch64.so.1"
+    USE_NETPROXY=1
+fi
+
 NETPROXY_PORT="${ASANAGI_NET_PROXY_PORT:-8089}"
 GATEWAY_URL="http://127.0.0.1:8123"
 BRIDGE_URL="http://127.0.0.1:8085"
+GW="$THOME/.opencode-proxy"
+GW_MANAGER="$GW/gateway-launch.sh"
+TOR_MANAGER="$GW/tor-manager.sh"
+METHOD_FILE="$GW/egress-method"
+METHOD_ACTIVE_FILE="$GW/egress-method.active"
 PROXY_CLI="$THOME/.local/bin/opencode-proxy"
 BRIDGE_CLI="$THOME/.local/bin/openrouter-bridge"
 OPENROUTER_CONFIG="$THOME/.config/openrouter-bridge/config.json"
-CONFIG_FILE="$HOME/.config/opencode/opencode.json"
-[ -f "$CONFIG_FILE" ] || CONFIG_FILE="$HOME/.config/opencode/opencode.jsonc"
+CONFIG_FILE="$HOME/.config/opencode/opencode.jsonc"
+[ -f "$CONFIG_FILE" ] || CONFIG_FILE="$HOME/.config/opencode/opencode.json"
 REPO_CANDIDATES=(
     "/storage/emulated/0/Asanagi Code"
     "$HOME/storage/shared/Asanagi Code"
     "$HOME/asanagi-code"
+    "$THOME/asanagi-code"
 )
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
+CYAN='\033[0;36m'; BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
 
 find_repo_dir() {
     for d in "${REPO_CANDIDATES[@]}"; do
@@ -47,44 +83,61 @@ find_repo_dir() {
 }
 
 run_doctor() {
-    echo -e "${CYAN}${BOLD}=== Asanagi Code System Diagnostics (Doctor) ===${NC}\n"
+    echo -e "${CYAN}${BOLD}=== Asanagi Code System Diagnostics (Doctor) ===${NC}"
+    echo -e "${DIM}environment: $ENV_MODE${NC}\n"
     local issues=0
+
     echo -n "[*] Architecture... "
+    local ARCH
     ARCH=$(uname -m)
     case "$ARCH" in aarch64|arm64) echo -e "${GREEN}OK ($ARCH)${NC}";; *) echo -e "${RED}FAIL ($ARCH)${NC}"; issues=$((issues+1));; esac
 
-    echo -n "[*] musl loader ($PREFIX/lib/ld-musl-aarch64.so.1)... "
-    [ -x "$PREFIX/lib/ld-musl-aarch64.so.1" ] && echo -e "${GREEN}OK${NC}" || { echo -e "${RED}MISSING${NC}"; issues=$((issues+1)); }
+    echo -n "[*] musl loader ($MUSL_LOADER)... "
+    [ -x "$MUSL_LOADER" ] && echo -e "${GREEN}OK${NC}" || { echo -e "${RED}MISSING${NC}"; issues=$((issues+1)); }
 
     echo -n "[*] Asanagi binary... "
     if [ -f "$BIN" ]; then
-        VER=$("$BIN" --version 2>/dev/null | tr -d '\r\n' | sed 's/^opencode /Asanagi Code /')
+        local VER
+        VER=$("$BIN" --version 2>/dev/null | tr -d '\r\n' | sed 's/^opencode /Asanagi Code /' || true)
         echo -e "${GREEN}${VER:-PRESENT}${NC}"
     else
         echo -e "${RED}MISSING ($BIN)${NC}"; issues=$((issues+1))
     fi
 
-    echo -n "[*] DNS egress proxy (127.0.0.1:$NETPROXY_PORT)... "
-    if python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1', $NETPROXY_PORT)); s.close()" 2>/dev/null; then
-        echo -e "${GREEN}RUNNING${NC}"
-    else
-        echo -e "${YELLOW}STOPPED (auto-starts on launch)${NC}"
+    if [ "$USE_NETPROXY" = "1" ]; then
+        echo -n "[*] DNS egress proxy (127.0.0.1:$NETPROXY_PORT)... "
+        if python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1', $NETPROXY_PORT)); s.close()" 2>/dev/null; then
+            echo -e "${GREEN}RUNNING${NC}"
+        else
+            echo -e "${YELLOW}STOPPED (auto-starts on launch)${NC}"
+        fi
     fi
 
     echo -n "[*] Unlimited Gateway ($GATEWAY_URL)... "
-    if curl -s --max-time 1.5 "$GATEWAY_URL/healthz" >/dev/null 2>&1; then
-        W=$(curl -s "$GATEWAY_URL/healthz" | jq -r '.warp.status // "unknown"' 2>/dev/null)
-        M=$(curl -s "$GATEWAY_URL/healthz" | jq -r '.models.exposed // 0' 2>/dev/null)
-        echo -e "${GREEN}RUNNING (WARP: $W, Models: $M)${NC}"
+    if curl --noproxy '*' -fsS --max-time 2 "$GATEWAY_URL/healthz" >/dev/null 2>&1; then
+        local H W M E
+        H=$(curl --noproxy '*' -fsS --max-time 2 "$GATEWAY_URL/healthz" 2>/dev/null || true)
+        W=$(printf '%s' "$H" | jq -r '.warp.status // "off"' 2>/dev/null || echo "?")
+        M=$(printf '%s' "$H" | jq -r '.models.exposed // 0' 2>/dev/null || echo "?")
+        E="auto"
+        [ -r "$METHOD_ACTIVE_FILE" ] && E=$(tr -d '[:space:]' < "$METHOD_ACTIVE_FILE" 2>/dev/null || echo "auto")
+        echo -e "${GREEN}RUNNING (method: ${E:-auto}, WARP: $W, Models: $M)${NC}"
     else
-        echo -e "${YELLOW}STOPPED (auto-starts in Mode 1/2)${NC}"
+        echo -e "${YELLOW}STOPPED (auto-starts in Gateway methods)${NC}"
+    fi
+
+    echo -n "[*] Tor fallback... "
+    if [ -f "$TOR_MANAGER" ] && bash "$TOR_MANAGER" status >/dev/null 2>&1; then
+        echo -e "${GREEN}RUNNING${NC}"
+    else
+        echo -e "${YELLOW}STOPPED (auto-starts with Gateway)${NC}"
     fi
 
     echo -n "[*] OpenRouter Bridge (127.0.0.1:8085)... "
-    if curl -s --max-time 1 "$BRIDGE_URL/healthz" >/dev/null 2>&1; then
+    if curl --noproxy '*' -fsS --max-time 2 "$BRIDGE_URL/healthz" >/dev/null 2>&1; then
         echo -e "${GREEN}RUNNING${NC}"
     else
-        echo -e "${YELLOW}STANDBY (Mode 2 only)${NC}"
+        echo -e "${YELLOW}STANDBY (Dual Gateway only)${NC}"
     fi
 
     echo -n "[*] DNS resolution (1.1.1.1)... "
@@ -96,8 +149,10 @@ run_doctor() {
 
     echo -n "[*] Config ($(basename "$CONFIG_FILE" 2>/dev/null))... "
     if [ -f "$CONFIG_FILE" ]; then
-        if jq empty "$CONFIG_FILE" 2>/dev/null; then
-            echo -e "${GREEN}VALID ($(jq -r '.provider.asanagi.options.baseURL // "no asanagi provider"' "$CONFIG_FILE" 2>/dev/null))${NC}"
+        if grep -q '"asanagi"' "$CONFIG_FILE" 2>/dev/null; then
+            local BASE
+            BASE=$(grep -oE '"baseURL"[[:space:]]*:[[:space:]]*"[^"]+"' "$CONFIG_FILE" 2>/dev/null | head -1 | sed -E 's/.*"([^"]+)"$/\1/' || true)
+            echo -e "${GREEN}VALID (${BASE:-configured})${NC}"
         else
             echo -e "${RED}SYNTAX ERROR${NC}"; issues=$((issues+1))
         fi
@@ -116,24 +171,26 @@ repair_asanagi() {
     echo -e "${CYAN}[*] Re-running the Asanagi installer (binary + wrapper + config refresh)...${NC}"
     local repo; repo=$(find_repo_dir) || repo=""
     if [ -n "$repo" ]; then
-        sh "$repo/install.sh"
+        bash "$repo/install.sh"
     else
-        echo -e "${RED}[-] Installer not found. Place the Asanagi Code folder at one of:${NC}"
-        printf '    %s\n' "${REPO_CANDIDATES[@]}"
-        exit 1
+        echo -e "${YELLOW}[*] Local repo not found — fetching installer from GitHub...${NC}"
+        curl -fsSL --max-time 30 https://raw.githubusercontent.com/exvhoria/Asanagi-Code/main/install.sh | bash
     fi
 }
 
 update_asanagi() {
     local repo; repo=$(find_repo_dir) || repo=""
     if [ -n "$repo" ] && [ -f "$repo/scripts/check-update.sh" ]; then
-        sh "$repo/scripts/check-update.sh" --yes
+        bash "$repo/scripts/check-update.sh" --yes
     else
         repair_asanagi
     fi
 }
 
 ensure_netproxy() {
+    [ "$USE_NETPROXY" = "1" ] || return 0
+    [ -f "$LIBEXEC/asanagi-proxy.py" ] || return 0
+    mkdir -p "$PREFIX/tmp" 2>/dev/null || true
     if ! python3 -c "import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1', $NETPROXY_PORT)); s.close()" 2>/dev/null; then
         echo -e "${YELLOW}[*] Starting DNS egress proxy (127.0.0.1:$NETPROXY_PORT)...${NC}"
         PROXY_DEBUG=1 ASANAGI_NET_PROXY_PORT="$NETPROXY_PORT" PROXY_PORT="$NETPROXY_PORT" nohup python3 "$LIBEXEC/asanagi-proxy.py" >"$PREFIX/tmp/asanagi-proxy.log" 2>&1 &
@@ -145,68 +202,120 @@ ensure_netproxy() {
 }
 
 gw_ready() {
-    curl -fsS --max-time 4 "$GATEWAY_URL/healthz" 2>/dev/null |
+    curl --noproxy '*' -fsS --max-time 4 "$GATEWAY_URL/healthz" 2>/dev/null |
         jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
 }
+
 sync_models_once() {
+    [ "$ENV_MODE" = "termux" ] || return 0
     local d
     for d in "${REPO_CANDIDATES[@]}"; do
         [ -f "$d/scripts/sync-models.sh" ] || continue
         bash "$d/scripts/sync-models.sh" >/dev/null 2>&1 || true
-        break
+        return 0
     done
+    [ -f "$LIBEXEC/sync-models.sh" ] && bash "$LIBEXEC/sync-models.sh" >/dev/null 2>&1 || true
+    return 0
 }
+
+has_custom_proxies() {
+    [ -r "$GW/config.json" ] || return 1
+    jq -e '(.proxies // []) | map(select(type == "string" and . != "" and . != "direct" and . != "socks5h://127.0.0.1:9050" and . != "socks5://127.0.0.1:9050")) | length > 0' \
+        "$GW/config.json" >/dev/null 2>&1
+}
+
+GW_METHOD="auto"
+set_gateway_method() {
+    GW_METHOD="$1"
+    mkdir -p "$GW" 2>/dev/null || true
+    printf '%s\n' "$GW_METHOD" > "$METHOD_FILE"
+}
+
+gw_method_matches() {
+    local active=""
+    [ -r "$METHOD_ACTIVE_FILE" ] && active=$(tr -d '[:space:]' < "$METHOD_ACTIVE_FILE" 2>/dev/null || true)
+    case "$active" in
+        auto|tor|direct|custom) ;;
+        *) active="" ;;
+    esac
+    [ "${active:-auto}" = "$GW_METHOD" ]
+}
+
 ensure_gateway() {
     # A wake lock prevents CPU sleep, not Android's process killer.
     command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock >/dev/null 2>&1 || true
-    if [ ! -x "$PROXY_CLI" ]; then
-        echo -e "${RED}[-] Gateway manager missing: $PROXY_CLI${NC}"; exit 1
-    fi
-    local gw="$THOME/.opencode-proxy"
-
     # PRoot mode: register Android supplementary GIDs once so login is clean.
-    if [ -n "${PROOT_MODE:-}" ]; then
+    if [ "$ENV_MODE" = "proot" ]; then
+        local d
         for d in "${REPO_CANDIDATES[@]}"; do
             [ -f "$d/scripts/fix-proot-groups.sh" ] || continue
             bash "$d/scripts/fix-proot-groups.sh" >/dev/null 2>&1 || true
             break
         done
     fi
+    if [ ! -f "$GW_MANAGER" ]; then
+        echo -e "${RED}[-] Gateway manager missing: $GW_MANAGER${NC}"; exit 1
+    fi
 
     # Bring self-healing helpers up BEFORE probing: a dead gateway gets repaired
     # automatically and the DNS healer prevents stale [::1]:53 resolver state.
+    local helper pat
     for helper in watchdog.sh watchdog2.sh supervisor-keeper.sh dns-healer.sh; do
-        [ -x "$gw/$helper" ] || continue
+        [ -f "$GW/$helper" ] || continue
         case "$helper" in
-            watchdog.sh)  pat='\.opencode-proxy/watchdog\.sh' ;;
+            watchdog.sh) pat='\.opencode-proxy/watchdog\.sh' ;;
             watchdog2.sh) pat='\.opencode-proxy/watchdog2\.sh' ;;
-            *)            pat="${helper//./\\.}" ;;
+            *) pat="${helper//./\\.}" ;;
         esac
-        pgrep -f "$pat" >/dev/null 2>&1 || setsid nohup "$gw/$helper" </dev/null >/dev/null 2>&1 &
+        pgrep -f "$pat" >/dev/null 2>&1 || setsid nohup bash "$GW/$helper" </dev/null >/dev/null 2>&1 &
     done
 
-    if gw_ready; then sync_models_once; return 0; fi
-
-    echo -e "${YELLOW}[*] Gateway degraded/down — running clean repair...${NC}"
-    if [ -x "$gw/repair-gateway.sh" ]; then
-        bash "$gw/repair-gateway.sh" 9>&- >/dev/null 2>&1 || "$PROXY_CLI" start 9>&- >/dev/null 2>&1 || true
-    else
-        "$PROXY_CLI" start >/dev/null 2>&1 || true
+    if [ "$GW_METHOD" = "custom" ] && ! has_custom_proxies; then
+        echo -e "${RED}[-] Custom proxy method needs at least one non-default proxy in $GW/config.json proxies[].${NC}"
+        exit 1
     fi
-    for _ in $(seq 1 30); do
-        if gw_ready; then echo -e "${GREEN}[+] Gateway ready${NC}"; sync_models_once; return 0; fi
+
+    printf '%s\n' "$GW_METHOD" > "$METHOD_FILE" 2>/dev/null || {
+        echo -e "${RED}[-] Cannot write $METHOD_FILE${NC}"; exit 1; }
+
+    local active=""
+    [ -r "$METHOD_ACTIVE_FILE" ] && active=$(tr -d '[:space:]' < "$METHOD_ACTIVE_FILE" 2>/dev/null || true)
+    if gw_ready; then
+        if gw_method_matches; then
+            sync_models_once
+            return 0
+        fi
+        echo -e "${YELLOW}[*] Switching gateway egress method: ${active:-auto} -> $GW_METHOD...${NC}"
+        echo -e "${DIM}    Restarting the gateway engine; this can take ~40s when WARP is enabled.${NC}"
+    elif [ ! -r "$GW/config.json" ]; then
+        echo -e "${RED}[-] Gateway config missing: $GW/config.json${NC}"; exit 1
+    fi
+
+    if ! bash "$GW_MANAGER" start 9>&- >/dev/null 2>&1; then
+        if [ -f "$GW/repair-gateway.sh" ]; then
+            bash "$GW/repair-gateway.sh" 9>&- >/dev/null 2>&1 || true
+        fi
+    fi
+
+    local i
+    for i in $(seq 1 45); do
+        if gw_ready && gw_method_matches; then
+            sync_models_once
+            echo -e "${GREEN}[+] Gateway ready (method: $GW_METHOD)${NC}"
+            return 0
+        fi
         sleep 2
     done
-    echo -e "${RED}[-] Gateway still unavailable. Check: $gw/proxy.log${NC}"
+    echo -e "${RED}[-] Gateway still unavailable. Check: $GW/gateway-launch.log${NC}"
     exit 1
 }
 
 ensure_bridge() {
     local api_key=""
     [ -f "$OPENROUTER_CONFIG" ] && api_key=$(jq -r '.default_api_key // empty' "$OPENROUTER_CONFIG" 2>/dev/null) || true
-    [ -z "$api_key" ] && [ -n "$OPENROUTER_API_KEY" ] && api_key="$OPENROUTER_API_KEY" || true
+    [ -z "$api_key" ] && [ -n "${OPENROUTER_API_KEY:-}" ] && api_key="$OPENROUTER_API_KEY" || true
     if [ -z "$api_key" ]; then
-        echo -e "\n${YELLOW}${BOLD}[!] OpenRouter API key required for Mode 2.${NC}"
+        echo -e "\n${YELLOW}${BOLD}[!] OpenRouter API key required for Dual Gateway mode.${NC}"
         printf 'Enter your OpenRouter key (sk-or-v1-...): '
         read -r input_key
         input_key=$(echo "$input_key" | tr -d '[:space:]')
@@ -223,22 +332,24 @@ ensure_bridge() {
         chmod 600 "$OPENROUTER_CONFIG"
         echo -e "${GREEN}[+] Key saved.${NC}"
     fi
-    if ! curl -s --max-time 1 "$BRIDGE_URL/healthz" >/dev/null 2>&1; then
-        [ -x "$BRIDGE_CLI" ] && "$BRIDGE_CLI" start >/dev/null 2>&1 || true
+    if ! curl --noproxy '*' -s --max-time 1 "$BRIDGE_URL/healthz" >/dev/null 2>&1; then
+        if [ -f "$BRIDGE_CLI" ]; then
+            HOME="$THOME" bash "$BRIDGE_CLI" start >/dev/null 2>&1 || true
+        fi
         sleep 1
-        curl -s --max-time 1 "$BRIDGE_URL/healthz" >/dev/null 2>&1 \
+        curl --noproxy '*' -s --max-time 1 "$BRIDGE_URL/healthz" >/dev/null 2>&1 \
             && echo -e "${GREEN}[+] OpenRouter Bridge ready.${NC}" \
             || echo -e "${YELLOW}[!] Bridge not responding — check: openrouter-bridge logs${NC}"
     fi
 }
 
 # ---- command routing -------------------------------------------------------
-case "$1" in
+case "${1:-}" in
     doctor|--doctor)        run_doctor ;;
     repair|--repair)        repair_asanagi; exit 0 ;;
     update|upgrade|--update|--upgrade) update_asanagi; exit 0 ;;
     uninstall|--uninstall)  echo "Run the uninstaller: sh \"$(find_repo_dir || echo '/storage/emulated/0/Asanagi Code')/uninstall.sh\""; exit 0 ;;
-    kill|--kill|kill-proxy) "$PROXY_CLI" kill 2>/dev/null || true; exit 0 ;;
+    kill|--kill|kill-proxy) bash "$GW_MANAGER" stop 2>/dev/null || true; exit 0 ;;
 esac
 
 # ---- mode selection --------------------------------------------------------
@@ -246,15 +357,32 @@ MODE=""
 PASSTHROUGH=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        -1) MODE="1"; shift ;;
-        -2) MODE="2"; shift ;;
-        -0|--direct) MODE="0"; shift ;;
-        --mode) MODE="$2"; shift 2 ;;
+        -1) MODE="gateway"; shift ;;
+        -2) MODE="dual"; shift ;;
+        -0|--direct) MODE="off"; shift ;;
+        --mode|--method)
+            MODE="${2:-gateway}"; shift 2 ;;
         *) PASSTHROUGH+=("$1"); shift ;;
     esac
 done
-[ -z "$MODE" ] && [ -n "$ASANAGI_MODE" ] && MODE="$ASANAGI_MODE" || true
-[ -z "$MODE" ] && [ ${#PASSTHROUGH[@]} -gt 0 ] && MODE="1" || true
+
+normalize_mode() {
+    case "${1:-}" in
+        "") printf '' ;;
+        1|-1|gateway|auto|unlimited|proxy) printf 'gateway' ;;
+        2|-2|dual|dual-gateway|openrouter) printf 'dual' ;;
+        0|-0|off|no-gateway) printf 'off' ;;
+        tor|tor-only|3) printf 'tor' ;;
+        direct|direct-egress|direct-only|egress-direct|4) printf 'direct-egress' ;;
+        custom|custom-proxy|proxy-only|5) printf 'custom' ;;
+        *) printf 'gateway' ;;
+    esac
+}
+[ -z "$MODE" ] && [ -n "${ASANAGI_MODE:-}" ] && MODE="$ASANAGI_MODE" || true
+if [ -n "$MODE" ]; then
+    MODE="$(normalize_mode "$MODE")"
+fi
+[ -z "$MODE" ] && [ ${#PASSTHROUGH[@]} -gt 0 ] && MODE="gateway" || true
 
 # ---- bare-word routing + branded static output ------------------------------
 # Two v2 CLI quirks are fixed here, before any gateway/service startup:
@@ -294,22 +422,21 @@ for __a in ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}; do
 done
 unset __a
 
-# ---- layar perpisahan: logo + judul (dipakai saat exit TUI dan tombol q) -----
+# ---- farewell screen: logo + title (shown on TUI exit and q) ---------------
 show_farewell() {
     clear 2>/dev/null || true
-    __LOGO_DIR="/data/data/com.termux/files/home/.local/share/asanagi"
-    __SZ=$(stty size 2>/dev/null)
+    __LOGO_DIR="$THOME/.local/share/asanagi"
+    __SZ=$(stty size 2>/dev/null || true)
     if [ -n "$__SZ" ]; then __LINES=${__SZ% *}; __TW=${__SZ#* }; else __LINES=24; __TW=80; fi
 
-    # deteksi sixel: kirim DA1, baca respons ≤1 detik; capability '4' = sixel
-    # (stty -echo agar respons terminal tidak ter-echo ke layar)
+    # detect sixel: send DA1, wait <= 1s; capability '4' = sixel
     __SIXEL=no
-    __OLDSTTY=$(stty -g 2>/dev/null)
-    stty -echo 2>/dev/null
-    printf '\033[c' > /dev/tty 2>/dev/null
+    __OLDSTTY=$(stty -g 2>/dev/null || true)
+    stty -echo 2>/dev/null || true
+    printf '\033[c' > /dev/tty 2>/dev/null || true
     __DA=""
     IFS=';' read -t 1 -r -d c __DA < /dev/tty 2>/dev/null || true
-    [ -n "$__OLDSTTY" ] && stty "$__OLDSTTY" 2>/dev/null
+    [ -n "$__OLDSTTY" ] && stty "$__OLDSTTY" 2>/dev/null || true
     case ";$__DA;" in
         *";4;"*|*";4c"*) __SIXEL=yes ;;
     esac
@@ -326,22 +453,22 @@ show_farewell() {
         done
         if [ -n "$__w" ]; then
             __LP=$(( (__TW - __w) / 2 )); [ "$__LP" -lt 0 ] && __LP=0
-            sed "s/^/$(printf '%*s' "$__LP" '')/" "$__LOGO_DIR/logo-ladder/logo-${__w}.ansi"
+            sed "s/^/$(printf '%*s' "$__LP" '')/" "$__LOGO_DIR/logo-ladder/logo-${__w}.ansi" || true
             echo ""
         fi
     fi
-    __m="✦  A S A N A G I   C O D E  ✦"
+    __m="✦ A S A N A G I C O D E ✦"
     __mp=$(( (__TW - ${#__m}) / 2 )); [ "$__mp" -lt 0 ] && __mp=0
     printf "%*s%s\n" "$__mp" "" "$__m"
     unset __LOGO_DIR __SZ __LINES __TW __w __cand __LP __m __mp __SIXEL __DA __OLDSTTY
 }
 
-
-if [ -z "$MODE" ]; then
+# ---- method menu (interactive launches only; default = Gateway) ------------
+if [ -z "$MODE" ] && [ -t 0 ]; then
     clear 2>/dev/null || true
-    __V=$("$BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+    __V=$("$BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
     __sub="v${__V:-2.2.7} · BETA"
-    __len=$(( 8 + $(printf '%s' "${__V:-2.2.7}" | wc -c) ))   # 8 = "v" + " · BETA"
+    __len=$(( 8 + $(printf '%s' "${__V:-2.2.7}" | wc -c) ))
     __pl=$(( (54 - __len) / 2 ))
     __pr=$(( 54 - __len - __pl ))
     echo -e ""
@@ -349,74 +476,88 @@ if [ -z "$MODE" ]; then
     echo -e "  ${CYAN}│${NC}$(printf '%*s' 12 '')${BOLD}${CYAN}✦  A S A N A G I   C O D E  ✦${NC}$(printf '%*s' 13 '')${CYAN}│${NC}"
     echo -e "  ${CYAN}│${NC}$(printf "%*s" "$__pl" '')${DIM}${__sub}${NC}$(printf "%*s" "$__pr" '')${CYAN}│${NC}"
     echo -e "  ${CYAN}╰──────────────────────────────────────────────────────╯${NC}"
-    __LOGO_DIR="/data/data/com.termux/files/home/.local/share/asanagi"
-    __SZ=$(stty size 2>/dev/null)
-    if [ -n "$__SZ" ]; then
-        __LINES=${__SZ% *}; __TW=${__SZ#* }
-    else
-        __LINES=${LINES:-24}; __TW=${COLUMNS:-80}
-    fi
-    __LOGO=""; __LW=0
-    if [ -d "$__LOGO_DIR/logo-ladder" ]; then
-        # pilih logo terbesar yang muat: tinggi logo = lebar/2, sisakan ~12 baris untuk menu ringkas
-        __w=""
-        for __cand in 96 88 80 72 64 56 48 40 32 24 16; do
-            if [ $(( __cand / 2 )) -le $(( __LINES - 13 )) ] && [ "$__cand" -le "$__TW" ] \
-               && [ -f "$__LOGO_DIR/logo-ladder/logo-${__cand}.ansi" ]; then
-                __w=$__cand; break
-            fi
-        done
-        if [ -n "$__w" ]; then
-            __LOGO="$__LOGO_DIR/logo-ladder/logo-${__w}.ansi"; __LW=$__w
-        fi
-    fi
-    if [ -z "$__LOGO" ] && [ -f "$__LOGO_DIR/launcher-logo-mini.ansi" ]; then
-        __LOGO="$__LOGO_DIR/launcher-logo-mini.ansi"; __LW=20
-    fi
-    # logo ditampilkan di layar exit, bukan di menu
-    unset __LOGO __LOGO_DIR __LW __TW __LP __LINES __SZ
-    echo -e "  ${GREEN}▸ 1${NC} ${BOLD}Unlimited Proxy${NC} ${DIM}── free · WARP · :8123${NC}"
-    echo -e "      ${DIM}GLM 5.3 Flash · DeepSeek V4.1 · Nemotron 3.5 · LongCat · MiniMax · Flint${NC}"
-    echo -e "  ${YELLOW}▸ 2${NC} ${BOLD}Dual Gateway${NC} ${DIM}── + OpenRouter :8085 (Claude/GPT/Gemini)${NC}"
-    echo -e "  ${DIM}▸ 0${NC} ${BOLD}Direct${NC} ${DIM}── no gateway · opencode.json${NC}"
+    echo -e ""
+    echo -e "  ${DIM}Select connection method (enter = 1 Gateway)${NC}"
+    echo -e "  ${GREEN}▸ 1${NC} ${BOLD}Gateway${NC} ${DIM}── default · WARP pool + Tor/custom fallback · :8123${NC}"
+    echo -e "      ${DIM}DeepSeek V4.1 · Big Pickle · Flint · Hy4 · model list syncs live${NC}"
+    echo -e "  ${CYAN}▸ 2${NC} ${BOLD}Gateway · Tor only${NC} ${DIM}── force Tor SOCKS5 egress${NC}"
+    echo -e "  ${CYAN}▸ 3${NC} ${BOLD}Gateway · Direct only${NC} ${DIM}── no WARP, no proxy${NC}"
+    echo -e "  ${CYAN}▸ 4${NC} ${BOLD}Gateway · Custom proxy${NC} ${DIM}── proxies[] from config.json only${NC}"
+    echo -e "  ${YELLOW}▸ 5${NC} ${BOLD}Dual Gateway${NC} ${DIM}── Gateway + OpenRouter :8085 (Claude/GPT/Gemini)${NC}"
+    echo -e "  ${DIM}▸ 6${NC} ${BOLD}Direct${NC} ${DIM}── no gateway · opencode.json${NC}"
     echo -e "  ${RED}▸ q${NC} ${BOLD}Quit${NC}"
     echo -e "  ${DIM}──────────────────────────────────────────────────────${NC}"
-    printf "   select › ${BOLD}[1/2/0/q]${NC} ${DIM}(enter = 1)${NC} "
+    printf "  select › ${BOLD}[1-6/q]${NC} "
     read -r choice || choice="1"
     case "$choice" in
-        q|Q) show_farewell; exit 0 ;;
-        0) MODE="0";; 2) MODE="2";; *) MODE="1";;
+        ""|1) MODE="gateway" ;;
+        2) MODE="tor" ;;
+        3) MODE="direct-egress" ;;
+        4) MODE="custom" ;;
+        5) MODE="dual" ;;
+        6|0) MODE="off" ;;
+        q|Q) show_farewell || true; exit 0 ;;
+        *) echo -e "${YELLOW}[!] Invalid choice; using default Gateway.${NC}"; MODE="gateway" ;;
     esac
+elif [ -z "$MODE" ]; then
+    MODE="gateway"
 fi
 
+# ---- apply selected method -------------------------------------------------
 case "$MODE" in
-    2) echo -e "${CYAN}[*] Dual Gateway Mode...${NC}"; ensure_netproxy; ensure_gateway; ensure_bridge ;;
-    0) echo -e "${CYAN}[*] Direct mode (gateway not required).${NC}"; ensure_netproxy ;;
-    *) echo -e "${CYAN}[*] Unlimited Proxy Mode (Free Tier)...${NC}"; ensure_netproxy; ensure_gateway ;;
+    dual)
+        echo -e "${CYAN}[*] Dual Gateway mode — Gateway + OpenRouter bridge :8085...${NC}"
+        set_gateway_method "auto"
+        ensure_netproxy; ensure_gateway; ensure_bridge ;;
+    off)
+        echo -e "${CYAN}[*] Direct mode (no gateway) — using opencode.json...${NC}"
+        ensure_netproxy ;;
+    tor)
+        echo -e "${CYAN}[*] Gateway mode — Tor-only egress (SOCKS5 127.0.0.1:9050)...${NC}"
+        set_gateway_method "tor"
+        ensure_netproxy; ensure_gateway ;;
+    direct-egress)
+        echo -e "${CYAN}[*] Gateway mode — direct egress (no WARP, no proxy)...${NC}"
+        set_gateway_method "direct"
+        ensure_netproxy; ensure_gateway ;;
+    custom)
+        echo -e "${CYAN}[*] Gateway mode — custom proxy-only egress...${NC}"
+        if ! has_custom_proxies; then
+            echo -e "${RED}[-] No custom proxies configured in $GW/config.json.${NC}"
+            echo -e "${DIM}    Add HTTP(S) or SOCKS URL(s) to \"proxies\" besides \"direct\", then retry.${NC}"
+            exit 1
+        fi
+        set_gateway_method "custom"
+        ensure_netproxy; ensure_gateway ;;
+    *)
+        echo -e "${CYAN}[*] Gateway mode — WARP IPv6 pool + Tor/custom proxy fallback (:8123)...${NC}"
+        set_gateway_method "auto"
+        ensure_netproxy; ensure_gateway ;;
 esac
 
 # ---- runtime environment for the v2 musl binary ----------------------------
-export HOME PATH
-export PREFIX
+export HOME PREFIX
 export TERM="${TERM:-xterm-256color}"
 export LANG="${LANG:-en_US.UTF-8}"
-if [ -z "$TZ" ]; then
+if [ -z "${TZ:-}" ]; then
     __TZ=$(getprop persist.sys.timezone 2>/dev/null || true)
     [ -z "$__TZ" ] && [ -e /etc/localtime ] && __TZ=$(readlink -f /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##')
     [ -n "$__TZ" ] && export TZ="$__TZ"
     unset __TZ
 fi
-mkdir -p "$HOME/tmp"
+mkdir -p "$HOME/tmp" 2>/dev/null || true
 export TMPDIR="${TMPDIR:-$HOME/tmp}"; export TEMP="$TMPDIR"; export TMP="$TMPDIR"
 export ANDROID_ROOT="${ANDROID_ROOT:-/system}"
-# LD_* were already unset at the top of the launcher (before any binary call).
-export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
-export NODE_EXTRA_CA_CERTS="$PREFIX/etc/tls/cert.pem"
-export CURL_CA_BUNDLE="$PREFIX/etc/tls/cert.pem"
-export HTTP_PROXY="http://127.0.0.1:$NETPROXY_PORT";  export http_proxy="$HTTP_PROXY"
-export HTTPS_PROXY="http://127.0.0.1:$NETPROXY_PORT"; export https_proxy="$HTTPS_PROXY"
-export NO_PROXY="localhost,127.0.0.1,::1";            export no_proxy="$NO_PROXY"
-export NODE_OPTIONS="--dns-result-order=ipv4first"
+if [ "$ENV_MODE" = "termux" ]; then
+    # LD_* were already unset at the top of the launcher.
+    export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
+    export NODE_EXTRA_CA_CERTS="$PREFIX/etc/tls/cert.pem"
+    export CURL_CA_BUNDLE="$PREFIX/etc/tls/cert.pem"
+    export HTTP_PROXY="http://127.0.0.1:$NETPROXY_PORT"; export http_proxy="$HTTP_PROXY"
+    export HTTPS_PROXY="http://127.0.0.1:$NETPROXY_PORT"; export https_proxy="$HTTPS_PROXY"
+    export NO_PROXY="localhost,127.0.0.1,::1"; export no_proxy="$NO_PROXY"
+    export NODE_OPTIONS="--dns-result-order=ipv4first"
+fi
 export OPENCODE_DISABLE_AUTOUPDATE=true
 # Brand the client identity shown by the TUI/window managers (display only).
 export OPENCODE_CLIENT="${OPENCODE_CLIENT:-Asanagi Code}"
@@ -425,7 +566,7 @@ STANDALONE="${OPENCODE_STANDALONE:-1}"
 if [ "$STANDALONE" = "1" ]; then
     # v2.2.7: only `run` accepts --standalone (self-contained, no managed
     # service). `serve`/`web`/`acp` reject it, so pass them through untouched.
-    case "${PASSTHROUGH[0]}" in
+    case "${PASSTHROUGH[0]:-}" in
         run)
             PASSTHROUGH=("run" "--standalone" "${PASSTHROUGH[@]:1}")
             ;;
@@ -451,16 +592,11 @@ fi
 # another OpenCode install on this device (e.g. a PRoot distro) already holds
 # that port, move to a free one instead of aborting with
 # "ServeError: Managed service port ... is already in use".
-# Probe via bash /dev/tcp — no external tool, immune to any env weirdness.
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 SVC_FILE="$HOME/.config/opencode/service.json"
 SVC_PORT="$(jq -r '.port // 49374' "$SVC_FILE" 2>/dev/null)" || SVC_PORT=49374
 [ -n "$SVC_PORT" ] && [ "$SVC_PORT" != "null" ] || SVC_PORT=49374
 if [ "${PASSTHROUGH[0]:-}" != "serve" ] && port_busy "$SVC_PORT"; then
-    # The port is held by another OpenCode instance (foreign service, e.g. a
-    # PRoot distro) or a leftover daemon. Either way the TUI cannot bind it:
-    # move to the next free port. A leftover own-service is harmless (it
-    # idles out); a foreign service must never be touched.
     for __p in $(seq "$((SVC_PORT + 1))" "$((SVC_PORT + 24))"); do
         if ! port_busy "$__p"; then
             mkdir -p "$(dirname "$SVC_FILE")"
@@ -476,12 +612,20 @@ if [ "${PASSTHROUGH[0]:-}" != "serve" ] && port_busy "$SVC_PORT"; then
 fi
 unset -f port_busy
 
+# PRoot + bind-mounted Documents can yield an empty path component; Bun's
+# server path comparison then aborts with compare_paths2("length1 > 0").
+# A real, non-symlinked cwd keeps `asanagi serve` usable inside PRoot.
+if [ "$ENV_MODE" = "proot" ] && [ "${PASSTHROUGH[0]:-}" = "serve" ]; then
+    cd "${HOME:-/root}" 2>/dev/null || true
+fi
 
-# ---- jalankan TUI, lalu tampilkan layar perpisahan setelah exit --------------
+# ---- run the TUI, then show the farewell screen after exit -----------------
 if [ ${#PASSTHROUGH[@]} -gt 0 ]; then
     exec "$BIN" "${PASSTHROUGH[@]}"
 fi
+set +e
 "$BIN" "${PASSTHROUGH[@]}"
 __RC=$?
-show_farewell
+set -e
+show_farewell || true
 exit "$__RC"

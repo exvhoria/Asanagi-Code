@@ -560,53 +560,22 @@ if [ "$MODE" = "proot" ]; then
             grep -qE "^[^:]+:[^:]*:$gid:" "$pgroup" || printf 'asanagi-g%s:x:%s:\n' "$gid" "$gid" >> "$pgroup"
         done
     fi
-    for name in asanagi opencode-asanagi; do
-        cat > "$BIN_DIR/$name" << EOF
-#!/usr/bin/env bash
-# Asanagi Code — PRoot launcher (auto-starts the Termux gateway).
-set -u
-BIN="$BIN"
-THOME="$THOME"
-GW="\$THOME/.opencode-proxy"
-MGR="\$THOME/.local/bin/opencode-proxy"
-start_supervisor() {
-    [ -x "\$1" ] || return 0
-    pgrep -f "\$2" >/dev/null 2>&1 && return 0
-    nohup "\$1" </dev/null >/dev/null 2>&1 &
-}
-case "\${1:-}" in
---version|-v|--help|-h) exec "\$BIN" "\$@" ;;
-esac
-gw_healthy() {
-curl --noproxy '*' -fsS --connect-timeout 2 --max-time 4 http://127.0.0.1:8123/healthz 2>/dev/null |
-    jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
-}
-if ! gw_healthy; then
-printf '[*] Gateway Asanagi tidak sehat — memperbaiki otomatis...\n' >&2
-if [ -x "\$GW/gateway-launch.sh" ]; then
-    bash "\$GW/gateway-launch.sh" start >&2 ||
-        bash "\$GW/repair-gateway.sh" >&2 || true
-elif [ -x "\$MGR" ]; then
-    "\$MGR" start >&2 || true
-fi
-fi
-for helper in watchdog.sh watchdog2.sh supervisor-keeper.sh dns-healer.sh; do
-[ -x "\$GW/\$helper" ] || continue
-pat="\$GW/\$helper"
-pgrep -f "\$pat" >/dev/null 2>&1 || setsid nohup "\$GW/\$helper" </dev/null >/dev/null 2>&1 &
-done
-fi
-# PRoot + bind-mounted Documents can yield an empty path component; Bun's
-# server path comparison then aborts with compare_paths2("length1 > 0").
-# A real, non-symlinked cwd keeps `asanagi serve` usable inside PRoot.
-if [ "\${1:-}" = "serve" ]; then
-    cd "\${HOME:-/root}" 2>/dev/null || true
-fi
-exec "\$BIN" "\$@"
-EOF
-        chmod +x "$BIN_DIR/$name"
+    # One unified launcher for Termux and PRoot. In PRoot it installs the same
+    # asanagi-launcher used natively (method menu, gateway repair, serve fix).
+    SRC_LAUNCHER=""
+    for cand in "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/asanagi-launcher" \
+                "$PWD/asanagi-launcher" \
+                "/storage/emulated/0/Asanagi Code/asanagi-launcher"; do
+        [ -f "$cand" ] && { SRC_LAUNCHER="$cand"; break; }
     done
-    ok "launcher (asanagi, opencode-asanagi, auto-gateway)"
+    if [ -n "$SRC_LAUNCHER" ]; then
+        cp "$SRC_LAUNCHER" "$BIN_DIR/asanagi"
+    else
+        dl "$REPO/asanagi-launcher" "$BIN_DIR/asanagi"
+    fi
+    chmod +x "$BIN_DIR/asanagi"
+    ln -sfn "$BIN_DIR/asanagi" "$BIN_DIR/opencode-asanagi"
+    ok "launcher (asanagi, opencode-asanagi, unified)"
 fi
 
 # ── 9. start watchdog + gateway (Termux only) ─────────────────
