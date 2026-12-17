@@ -236,6 +236,7 @@ if [ "$MODE" = "termux" ]; then
         dl "$REPO/gateway/repair-gateway.sh" "$GW/repair-gateway.sh"
         dl "$REPO/gateway/dns-healer.sh" "$GW/dns-healer.sh"
         dl "$REPO/gateway/gateway-launch.sh" "$GW/gateway-launch.sh"
+        dl "$REPO/gateway/tor-manager.sh" "$GW/tor-manager.sh"
     dl "$REPO/gateway/egress-strip-proxy.py" "$GW/egress-strip-proxy.py"
         dl "$REPO/gateway/start-native.sh" "$GW/start-native.sh"
         dl "$REPO/gateway/start-gateway-auto.sh" "$GW/start-gateway-auto.sh"
@@ -247,6 +248,7 @@ if [ "$MODE" = "termux" ]; then
             "$GW/supervisor-keeper.sh" "$GW/repair-gateway.sh" "$GW/dns-healer.sh" \
         "$GW/gateway-launch.sh" "$GW/start-native.sh" "$GW/start-gateway-auto.sh" \
         "$GW/stop-native.sh" "$LIBEXEC/sync-models.sh"
+        chmod +x "$GW/tor-manager.sh"
         ln -sfn "$BIN_DIR/opencode" "$SYS_BIN/asanagi"
         # Stabilize the WARP egress pool: on a 429 storm the original watchdog
         # wiped state files and restarted the gateway, which minted a fresh
@@ -319,6 +321,18 @@ PY
     }
     run_spin "gateway tools + launcher" fetch_tools || die "Could not install the gateway tools."
     ok "launcher (asanagi)"
+    # openhop-style fallback: install Tor inside the Ubuntu PRoot used by
+    # gateway-launch so exhausted WARP exits can fall back to SOCKS5.
+    install_tor_fallback(){
+        local helper="$GW/tor-manager.sh"
+        [ -f "$helper" ] || return 1
+        if command -v proot-distro >/dev/null 2>&1; then
+            proot-distro login ubuntu -- bash "$helper" install 9>&- || return 1
+        else
+            bash "$helper" install 9>&- || return 1
+        fi
+    }
+    run_spin "tor fallback (openhop)" install_tor_fallback || skip "Tor fallback unavailable (optional)"
 fi
 
 # ── 5. OpenCode provider config (written inline) ──────────────
@@ -458,7 +472,7 @@ ok "provider config (10 live models; refreshed at launch)"
 if [ "$MODE" = "termux" ]; then
     write_gateway_config(){
         python3 - "$GW/config.example.json" "$GW/config.json" << 'PY'
-import json, sys
+import json, os, sys
 src, dst = sys.argv[1], sys.argv[2]
 # Merge into an existing live config; never clobber operator tuning
 # (proxy_fallback, retry/stream-resume, performance, local server_keys).
@@ -472,7 +486,23 @@ c.setdefault('webui', {}).setdefault('listen', '127.0.0.1:8124')
 # Bootstrap in direct mode: WARP registration needs a working resolver and
 # fails closed on some Termux networks. gateway-supervisor.py re-enables WARP
 # automatically once the gateway is healthy and idle.
-c.setdefault('warp', {})['enabled'] = False
+warp = c.setdefault('warp', {})
+warp['enabled'] = False
+warp.setdefault('proxy_fallback', True)
+proxies = c.get('proxies')
+if not isinstance(proxies, list):
+    proxies = ['direct']
+    c['proxies'] = proxies
+tor_url = 'socks5h://127.0.0.1:9050'
+if tor_url not in proxies:
+    if proxies and proxies[0] == 'direct':
+        proxies.insert(1, tor_url)
+    else:
+        proxies.append(tor_url)
+    try:
+        open(os.path.join(os.path.dirname(dst), 'tor-config-updated'), 'w').close()
+    except OSError:
+        pass
 json.dump(c, open(dst, 'w'), indent=2)
 PY
     }

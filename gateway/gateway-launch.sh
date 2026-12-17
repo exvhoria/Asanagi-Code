@@ -19,6 +19,8 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME_DIR="${TERMUX_HOME:-/data/data/com.termux/files/home}"
 LAUNCH_LOG="$GW/gateway-launch.log"
 LOCK_FILE="$GW/gateway-launch.lock"
+TOR_MANAGER="$GW/tor-manager.sh"
+TOR_CFG_MARK="$GW/tor-config-updated"
 
 # Native Termux has no readable /etc/resolv.conf, so Go's pure resolver falls
 # back to [::1]:53. Run the gateway inside the Ubuntu proot instead -- but keep
@@ -144,17 +146,33 @@ engine_healthy() {
         jq -e '.ready == true and .status == "ok"' >/dev/null 2>&1
 }
 
+is_strip_pid() {
+    local pid="$1" arg
+    local -a args=()
+    [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    mapfile -d '' -t args < "/proc/$pid/cmdline" 2>/dev/null || return 1
+    [ "${#args[@]}" -gt 0 ] || return 1
+    case "${args[0]##*/}" in
+        python|python3|python3.*) ;;
+        *) return 1 ;;
+    esac
+    for arg in "${args[@]:1}"; do
+        [ "$arg" = "$STRIP" ] && return 0
+        case "$arg" in */egress-strip-proxy.py) return 0 ;; esac
+    done
+    return 1
+}
 strip_running() {
     local p q
     p=$(cat "$STRIP_PID" 2>/dev/null || true)
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null &&
-       tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'egress-strip-proxy.py'; then
+    if is_strip_pid "$p"; then
         return 0
     fi
     for q in /proc/[0-9]*; do
         q="${q#/proc/}"
-        [ "$q" = "$$" ] && continue
-        tr '\0' ' ' < "/proc/$q/cmdline" 2>/dev/null | grep -q 'egress-strip-proxy.py' && {
+        is_strip_pid "$q" && {
             printf '%s\n' "$q" > "$STRIP_PID"
             return 0
         }
@@ -164,7 +182,7 @@ strip_running() {
 stop_proxy() {
     local p q
     p=$(cat "$STRIP_PID" 2>/dev/null || true)
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+    if is_strip_pid "$p"; then
         say "stopping strip proxy pid=$p"
         kill -TERM "$p" 2>/dev/null || true
         for _ in $(seq 1 10); do kill -0 "$p" 2>/dev/null || break; sleep 0.3; done
@@ -173,8 +191,7 @@ stop_proxy() {
     rm -f "$STRIP_PID"
     for q in /proc/[0-9]*; do
         q="${q#/proc/}"
-        [ "$q" = "$$" ] && continue
-        tr '\0' ' ' < "/proc/$q/cmdline" 2>/dev/null | grep -q 'egress-strip-proxy.py' &&
+        is_strip_pid "$q" &&
             kill -TERM "$q" 2>/dev/null || true
     done
     return 0
@@ -183,7 +200,7 @@ start_proxy() {
     strip_running && { say "strip proxy already running"; return 0; }
     [ -f "$STRIP" ] || { say "strip proxy missing: $STRIP"; return 1; }
     command -v python3 >/dev/null 2>&1 || { say "strip proxy: python3 not found"; return 1; }
-    setsid nohup python3 "$STRIP" "$LISTEN_PORT" "$ENGINE_PORT" </dev/null >> "$STRIP_LOG" 2>&1 &
+    setsid nohup python3 "$STRIP" "$LISTEN_PORT" "$ENGINE_PORT" </dev/null >> "$STRIP_LOG" 2>&1 9>&- &
     printf '%s\n' "$!" > "$STRIP_PID"
     say "started strip proxy pid=$! listen=$LISTEN_PORT engine=$ENGINE_PORT"
     for _ in $(seq 1 20); do
@@ -231,7 +248,14 @@ start_once() {
 
 # --- 3. main ----------------------------------------------------------------
 case "${1:-start}" in
-    stop) stop_gateway; stop_proxy; say "stopped"; exit 0 ;;
+    stop)
+        stop_gateway
+        stop_proxy
+        if [ -f "$TOR_MANAGER" ]; then
+            bash "$TOR_MANAGER" stop 2>&1 9>&- | while IFS= read -r line; do say "$line"; done
+        fi
+        say "stopped"
+        exit 0 ;;
     status)
         healthy && { printf 'ready\n'; exit 0; }
         printf 'not-ready\n'; exit 1 ;;
@@ -241,6 +265,12 @@ esac
 [ -x "$BIN" ] || { say "missing binary $BIN"; exit 1; }
 [ -r "$CFG" ] || { say "missing config $CFG"; exit 1; }
 ensure_resolver || exit 1
+
+# openhop-style fallback: keep Tor ready so the engine can fall back from an
+# exhausted WARP pool to the explicitly enabled Tor SOCKS proxy.
+if [ -f "$TOR_MANAGER" ]; then
+    bash "$TOR_MANAGER" start 2>&1 9>&- | while IFS= read -r line; do say "$line"; done
+fi
 
 # Phone-level Cloudflare WARP VPN: do NOT run our own WARP pool on top of it.
 # Both lanes share the same Cloudflare exit quota and burn every free bucket
@@ -265,17 +295,24 @@ else
 fi
 
 if healthy; then
-    n=$(gw_pids | wc -l)
-    if [ "$n" -le 1 ]; then say "already healthy (single instance)"; exit 0; fi
-    say "healthy but $n instances -> pruning extras"
-    cur=$(cat "$PID_FILE" 2>/dev/null || true)
-    for p in $(gw_pids); do
-        [ "$p" = "$cur" ] && continue
-        kill -TERM "$p" 2>/dev/null || true
-        sleep 1
-        is_gw_pid "$p" && kill -KILL "$p" 2>/dev/null || true
-    done
-    exit 0
+    if [ -f "$TOR_CFG_MARK" ]; then
+        rm -f "$TOR_CFG_MARK"
+        say "Tor fallback proxy newly added to config; restarting gateway to load it"
+        stop_gateway || true
+        stop_proxy || true
+    else
+        n=$(gw_pids | wc -l)
+        if [ "$n" -le 1 ]; then say "already healthy (single instance)"; exit 0; fi
+        say "healthy but $n instances -> pruning extras"
+        cur=$(cat "$PID_FILE" 2>/dev/null || true)
+        for p in $(gw_pids); do
+            [ "$p" = "$cur" ] && continue
+            kill -TERM "$p" 2>/dev/null || true
+            sleep 1
+            is_gw_pid "$p" && kill -KILL "$p" 2>/dev/null || true
+        done
+        exit 0
+    fi
 fi
 
 # Engine alive behind a dead/hung strip proxy: just revive the proxy.
@@ -307,6 +344,7 @@ keep_alive() {
 }
 if start_once "$ACTIVE_CFG"; then
     say "READY"
+    rm -f "$TOR_CFG_MARK"
     [ "${ASANAGI_PROOT_CHILD:-0}" = "1" ] && keep_alive
     exit 0
 fi
@@ -325,6 +363,7 @@ then
     say "retrying with temporary direct-only config (config.json untouched)"
     if start_once "$TMP_CFG"; then
         rm -f "$GW"/config.direct-[0-9]*.json 2>/dev/null || true
+        rm -f "$TOR_CFG_MARK"
         say "READY (direct fallback)"
         exit 0
     fi

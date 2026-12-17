@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **openhop-style Tor fallback egress**: `gateway/tor-manager.sh` installs,
+  starts, stops, health-checks and rotates Tor (NEWNYM). `gateway-launch.sh`
+  keeps Tor running, appends `socks5h://127.0.0.1:9050` after `direct` in
+  `config.json`, and enables `warp.proxy_fallback` so an exhausted WARP pool
+  falls back to Tor or any custom HTTP/SOCKS proxies configured by the user.
 - **PRoot test mode** in `install.sh`: when run inside a PRoot distro it installs
   the CLI only, reuses the Termux gateway on `127.0.0.1:8123`, and never replaces
   the distro's original `opencode` (launchers are `asanagi` / `opencode-asanagi`).

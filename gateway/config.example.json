@@ -32,10 +32,12 @@
   "warp": {
     "enabled": true,
     "pool_size": 32,
+    "proxy_fallback": true,
     "stack": "ipv6"
   },
   "proxies": [
-    "direct"
+    "direct",
+    "socks5h://127.0.0.1:9050"
   ],
   "proxyfile": "",
   "upstream": {

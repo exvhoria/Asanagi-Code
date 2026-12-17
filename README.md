@@ -49,6 +49,30 @@ never edits `config.json`. `repair-gateway.sh`, `watchdog.sh`, `opencode-proxy`,
 
 Calling `asanagi` now runs a preflight for you: it starts any missing watchdog/keeper/healer, tests `/healthz`, applies `repair-gateway.sh` automatically when the gateway is down or degraded, and refreshes the provider's model list from the gateway's live catalog (`scripts/sync-models.sh`) so retired models are never offered. You should not need to run any repair script by hand. PRoot mode additionally applies the Android group-ID fix at launch.
 
+### Tor + custom proxy fallback (openhop method)
+
+When the WARP IPv6 pool is exhausted (every exit cooling after 429), the engine
+falls back to the proxies explicitly enabled in `~/.opencode-proxy/config.json`.
+`gateway-launch.sh` manages Tor automatically through `gateway/tor-manager.sh`:
+it starts Tor SOCKS5 on `127.0.0.1:9050` with control-port cookie auth, adds
+`socks5h://127.0.0.1:9050` to `proxies` right after `direct`, and enables
+`warp.proxy_fallback: true`. Requests then follow:
+`WARP pool -> direct -> Tor SOCKS5 -> custom proxies`.
+
+Manage the fallback manually:
+
+```bash
+bash ~/.opencode-proxy/tor-manager.sh status
+bash ~/.opencode-proxy/tor-manager.sh health
+bash ~/.opencode-proxy/tor-manager.sh newnym   # fresh Tor exit circuit
+bash ~/.opencode-proxy/tor-manager.sh stop
+```
+
+Custom HTTP/HTTPS/SOCKS5/SOCKS5H proxies can be appended to `proxies` (or listed
+in `proxyfile`). They are tried when WARP and earlier fallback entries are rate
+limited. If you run behind a phone-level WARP VPN, the existing direct-only
+runtime config is still used.
+
 ### Claude Code via local gateway
 
 Connect the locally installed Claude Code CLI to the running Asanagi gateway:
@@ -85,8 +109,10 @@ SHA-256 checksums, download sources, and verification steps: [`SECURITY.md`](SEC
 ┌──────────────┐     ┌─────────────────────┐     ┌──────────────────┐
 │  TUI/CLI     │────▶│  Gateway (:8123)    │────▶│  opencode.ai zen │
 │  (Asanagi)   │     │  opencode2api +     │     │  free tier       │
-└──────────────┘     │  WARP pool (ipv4) + │     └──────────────────┘
-                     │  session re-mint    │
+└──────────────┘     │  WARP IPv6 pool +   │     └──────────────────┘
+                     │  Tor/custom proxy   │
+                     │  fallback + session │
+                     │  re-mint            │
                      └─────────────────────┘
                      ┌─────────────────────┐
                      │  Watchdog           │  healthz down → restart ~80s
@@ -109,7 +135,8 @@ The opencode.ai free tier meters usage **per session id + egress**. This gateway
 | `asanagi-launcher` | Main launcher (menu, banner, farewell screen) |
 | `gateway/opencode-proxy` | Gateway CLI manager (start/stop/status/logs) |
 | `gateway/watchdog.sh` | 24/7 supervisor (auto-restart + 429-storm healing) |
-| `gateway/config.example.json` | Gateway config template |
+| `gateway/config.example.json` | Gateway config template (WARP + Tor/custom proxy fallback) |
+| `gateway/tor-manager.sh` | Tor fallback lifecycle (install/start/stop/health/NEWNYM) |
 | `gateway/opencode.example.jsonc` | OpenCode provider config (10 free models) |
 | `lattice/` | **Lattice** — standalone API service (same engine, separate install — for users without Asanagi Code) |
 | `discord-bot/` | Multipurpose Discord bot (NodeJS, 21+ commands, 223 passing tests) — built entirely by the AI through the gateway as a stress test |
