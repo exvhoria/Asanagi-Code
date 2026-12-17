@@ -38,8 +38,10 @@ method to use; pressing Enter picks the default Gateway:
 | `6` | Direct | no gateway (`opencode.json`) |
 | `q` | Quit | |
 
-Non-interactive calls and subcommands (`serve`, `run`, `--version`, `doctor`,
-...) skip the menu and use Gateway by default. Scripts can pick a method with
+Every interactive terminal launch shows the menu, including `asanagi serve`
+and `asanagi run`. Non-interactive/scripted calls (piped stdin or no TTY) and
+static/info subcommands (`--version`, `--help`, `doctor`, ...) skip the menu
+and use Gateway by default. Scripts can pick a method with
 `asanagi --method gateway|tor|direct|custom|dual|off` (or `ASANAGI_MODE`);
 legacy `-1` (Gateway), `-2` (Dual) and `-0`/`--direct` (no gateway) still work.
 The desired egress method is stored in `~/.opencode-proxy/egress-method`;

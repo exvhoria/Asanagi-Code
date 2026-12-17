@@ -382,7 +382,6 @@ normalize_mode() {
 if [ -n "$MODE" ]; then
     MODE="$(normalize_mode "$MODE")"
 fi
-[ -z "$MODE" ] && [ ${#PASSTHROUGH[@]} -gt 0 ] && MODE="gateway" || true
 
 # ---- bare-word routing + branded static output ------------------------------
 # Two v2 CLI quirks are fixed here, before any gateway/service startup:
@@ -464,7 +463,7 @@ show_farewell() {
 }
 
 # ---- method menu (interactive launches only; default = Gateway) ------------
-if [ -z "$MODE" ] && [ -t 0 ]; then
+if [ -z "$MODE" ] && [ -t 0 ] && [ -t 1 ]; then
     clear 2>/dev/null || true
     __V=$("$BIN" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
     __sub="v${__V:-2.2.7} · BETA"

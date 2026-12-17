@@ -14,8 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Gateway: Gateway (WARP + Tor/custom fallback), Gateway Tor-only, Gateway
   Direct-only, Gateway Custom-proxy-only, Dual Gateway (+OpenRouter bridge), and
   Direct (no gateway). `--method`/`--mode` and `ASANAGI_MODE` select
-  non-interactively; legacy `-1`/`-2`/`-0` remain compatible. Subcommands such
-  as `serve`, `run`, `--version` and `doctor` skip the prompt and use Gateway.
+  non-interactively; legacy `-1`/`-2`/`-0` remain compatible. Interactive
+  terminal launches (including `serve` and `run`) show the menu; non-TTY calls
+  and static/info subcommands (`--version`, `--help`, `doctor`) skip the prompt
+  and use Gateway.
   `gateway-launch.sh` builds runtime profiles (`config.method-tor.json`,
   `config.method-direct.json`, `config.method-custom.json`) from `config.json`,
   tracks desired/active method via `egress-method` / `egress-method.active`,
