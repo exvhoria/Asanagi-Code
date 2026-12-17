@@ -188,3 +188,25 @@ upstream sah. Port 8080/8085/8125 adalah komponen legacy dan tidak dipakai.
 Gateway terintegrasi bisa dikelola dengan
 `asanagi gateway start|status|stop`; gateway yang listening belum membuktikan
 inferensi berhasil — upstream di belakangnya juga harus menjawab.
+
+## Chat lama kena limit (v0.3.4)
+
+Tiga limit berbeda yang sering tercampur:
+
+1. **Kuota provider (HTTP 429, `X-Asanagi-Error-Class: quota`)** — batas
+   provider. Historisnya chat lama "terbakar" sementara chat baru jalan
+   karena kuota free-tier per sesi; gateway ini tidak mengakali itu.
+   Tunggu reset/`Retry-After` atau pakai provider/model yang kuotanya ada.
+2. **Context window model (`context-limit`)** — riwayat chat lama melebihi
+   jendela konteks model. Compact sesi di OpenCode, atau mulai sesi baru
+   dengan ringkasan chat lama. Gateway tidak pernah memotong/menghapus
+   history diam-diam.
+3. **Body limit gateway (`body-limit`, 413 lokal)** — payload melebihi
+   batas gateway (default 32 MiB). Naikkan dengan
+   `ASANAGI_MAX_BODY_BYTES` (1048576-67108864) lalu restart Asanagi, atau
+   compact sesi. Request over-limit tidak dikirim ke upstream.
+
+Update: jalankan installer dari repo seperti biasa (menu Update/Repair),
+lalu `asanagi doctor` untuk diagnosis dan `asanagi serve` untuk lanjut.
+Commit lama `751801f` sengaja tidak di-restore verbatim: itu tree legacy
+quota-evasion; pengalaman stabilnya yang sah sudah direstore sejak v0.3.3.

@@ -274,3 +274,15 @@ preservation. A manual upgrade check (install v0.3.1 bundle, then v0.3.2,
 then repeat) preserved the existing legacy OpenCode config and reported it
 as detected. Android/Termux/PRoot and live inference remain **not**
 verified on a device.
+
+### Old chats, body limit, and error classes (v0.3.4)
+
+Long sessions send large payloads. The gateway request-body limit is
+32 MiB by default, configurable with `ASANAGI_MAX_BODY_BYTES`
+(1048576-67108864). Over-limit requests receive a local OpenAI-style 413
+(`request_body_too_large`) before anything is sent upstream; history is
+never truncated. Upstream error responses are relayed byte-for-byte with
+an added `X-Asanagi-Error-Class` header (`quota`, `context-limit`,
+`body-limit`, `upstream`) so clients and users can tell a provider quota
+429 from a model context-window rejection. Compaction remains the
+OpenCode client's job; `asanagi doctor` explains the three limits.

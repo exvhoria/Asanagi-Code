@@ -4,6 +4,27 @@ All notable changes to **Asanagi Code** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.3.4] - 2026-12-17
+
+### Fixed
+- **Old-chat limits are now distinguishable and survivable**: the gateway
+  request-body limit rises from 8 MiB to 32 MiB by default and is
+  configurable via `ASANAGI_MAX_BODY_BYTES` (1-64 MiB). Over-limit requests
+  get a clear local OpenAI-style 413 (`request_body_too_large`,
+  `X-Asanagi-Error-Class: body-limit`) naming size, limit, and the remedy;
+  history is never truncated and nothing is sent upstream.
+- Upstream errors are relayed byte-for-byte with an added
+  `X-Asanagi-Error-Class` header: `quota` (429, Retry-After preserved),
+  `context-limit` (provider context-window errors), `body-limit`, or
+  `upstream`. No request is ever replayed.
+- `asanagi doctor` explains the three old-chat limits (provider quota vs
+  model context window vs gateway body limit) and the compaction remedy.
+- Commit `751801f` was investigated and deliberately NOT restored verbatim:
+  it is the legacy tree right after the session-stripping egress proxy, i.e.
+  the free-tier quota-evasion architecture. Its legitimate stability
+  experience (installer menu, musl CLI, supervisor, discovery, repair) is
+  already restored in v0.3.3+ on the authorized gateway.
+
 ## [0.3.3] - 2026-12-17
 
 ### Fixed

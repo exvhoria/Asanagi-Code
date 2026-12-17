@@ -19,10 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 ROUTES = {"/v1/models": "GET", "/v1/chat/completions": "POST"}
-MAX_BODY = 8 * 1024 * 1024
+MAX_BODY = 32 * 1024 * 1024  # default; ASANAGI_MAX_BODY_BYTES overrides (1-64 MiB)
 MAX_UPSTREAMS = 3
-VERSION = "0.3.3"
-PATCH_SUMMARY = "Original installer menu and musl CLI restore, legacy loopback discovery fix (8085 OpenRouter bridge is not an upstream), saved-config repair, gateway supervisor."
+VERSION = "0.3.4"
+PATCH_SUMMARY = "Old-chat stability: larger configurable request-body limit with a clear 413, upstream error classification (context-limit vs quota), doctor old-chat guidance; installer menu/musl/discovery from v0.3.3 retained."
 # Only these client headers are forwarded upstream. Authorization is replaced
 # with the configured provider credential; the gateway key never leaves loopback.
 REQUEST_HEADERS = ("Accept", "Accept-Language", "User-Agent", "OpenAI-Beta",
@@ -45,6 +45,44 @@ def _timeout_env(name, default, low, high):
     if not low <= value <= high:
         raise ValueError(f"{name} must be between {low} and {high} seconds")
     return value
+
+
+def max_body_bytes():
+    raw = os.environ.get("ASANAGI_MAX_BODY_BYTES", "")
+    if not raw:
+        return MAX_BODY
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError("ASANAGI_MAX_BODY_BYTES must be a number of bytes") from None
+    if not 1024 * 1024 <= value <= 64 * 1024 * 1024:
+        raise ValueError("ASANAGI_MAX_BODY_BYTES must be between 1048576 and 67108864")
+    return value
+
+
+def estimate_tokens(byte_count):
+    """Rough diagnostic only (~4 bytes/token for mixed text/JSON).
+
+    Never used to truncate history; it only sizes warnings and errors.
+    """
+    return max(1, byte_count // 4)
+
+
+CONTEXT_MARKERS = ("context_length_exceeded", "context length", "maximum context",
+                   "context window", "too many tokens", "input token",
+                   "prompt is too long", "request too large for model")
+
+
+def classify_upstream_error(status, body):
+    """Label an upstream error without altering its status or body."""
+    if status == 429:
+        return "quota"
+    text = body[:65536].decode("utf-8", "replace").lower() if body else ""
+    if status in (400, 413, 422) and any(marker in text for marker in CONTEXT_MARKERS):
+        return "context-limit"
+    if status == 413:
+        return "body-limit"
+    return "upstream"
 
 
 def _safe_header(value):
@@ -88,7 +126,7 @@ def upstreams(spec, gateway_port):
 class Gateway(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, key, entries, connect_timeout=None, upstream_timeout=None):
+    def __init__(self, address, key, entries, connect_timeout=None, upstream_timeout=None, max_body=None):
         self.key = key.encode("ascii")
         self.entries = entries
         # Mobile networks and slow DNS need more than a few seconds to connect;
@@ -97,6 +135,7 @@ class Gateway(ThreadingHTTPServer):
                                 if connect_timeout is None else connect_timeout)
         self.upstream_timeout = (_timeout_env("ASANAGI_UPSTREAM_TIMEOUT", 300, 10, 1800)
                                  if upstream_timeout is None else upstream_timeout)
+        self.max_body = max_body_bytes() if max_body is None else max_body
         self.capacity = threading.BoundedSemaphore(16)
         super().__init__(address, Handler)
 
@@ -137,13 +176,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Never log URLs, prompts, headers, credentials or response bodies.
 
-    def local(self, status, payload):
+    def local(self, status, payload, extra_headers=None):
         body = json.dumps(payload).encode()
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.close_connection = True
             self.wfile.write(body)
@@ -177,8 +218,18 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[0-9]{1,9}", raw_length):
                 return self.local(411, {"error": "valid content length required"})
             length = int(raw_length)
-            if not 0 < length <= MAX_BODY:
-                return self.local(413, {"error": "request body out of range"})
+            limit = self.server.max_body
+            if not 0 < length <= limit:
+                return self.local(413, {"error": {
+                    "message": (f"Request body is {length} bytes (~{estimate_tokens(length)} "
+                                f"estimated tokens), over the Asanagi gateway limit of "
+                                f"{limit} bytes. History was not truncated and nothing was "
+                                "sent upstream. Compact this session in OpenCode, or start "
+                                "a new session with a summary, or raise "
+                                "ASANAGI_MAX_BODY_BYTES (max 67108864) and restart Asanagi."),
+                    "type": "invalid_request_error",
+                    "code": "request_body_too_large", "param": None}},
+                    {"X-Asanagi-Error-Class": "body-limit"})
             if self.headers.get_content_type() != "application/json":
                 return self.local(415, {"error": "application/json required"})
             try:
@@ -230,23 +281,42 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
                 return self.local(502, {"error": "upstream failed after connection; request was not replayed"})
             try:
+                # Error bodies are small JSON: read them to classify the
+                # failure (context-limit vs quota vs upstream) for the
+                # client, then relay status and body byte-for-byte.
+                # Successful/SSE responses still stream untouched.
+                error_body = None
+                if response.status >= 400:
+                    error_body = response.read(262144)
+                    rest = response.read()
+                    if rest:
+                        error_body += rest
                 self.send_response(response.status)
                 for name in RESPONSE_HEADERS:
                     value = response.getheader(name)
                     if value and _safe_header(value.strip()):
                         self.send_header(name, value.strip())
-                length = response.getheader("Content-Length")
-                if length and not response.chunked and re.fullmatch(r"[0-9]+", length):
-                    self.send_header("Content-Length", length)
+                if error_body is not None:
+                    self.send_header("X-Asanagi-Error-Class",
+                                     classify_upstream_error(response.status, error_body))
+                    self.send_header("Content-Length", str(len(error_body)))
+                else:
+                    length = response.getheader("Content-Length")
+                    if length and not response.chunked and re.fullmatch(r"[0-9]+", length):
+                        self.send_header("Content-Length", length)
                 self.close_connection = True
                 self.send_header("Connection", "close")
                 self.end_headers()
-                while True:
-                    chunk = response.read1(65536)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
+                if error_body is not None:
+                    self.wfile.write(error_body)
                     self.wfile.flush()
+                else:
+                    while True:
+                        chunk = response.read1(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
             except (OSError, http.client.HTTPException):
                 self.close_connection = True
             finally:
@@ -948,6 +1018,15 @@ def run_repair(write=True):
         print("OpenCode providers: none discovered")
     cli = find_opencode_cli()
     print(f"OpenCode CLI: {cli or 'not found on PATH or in the musl install location'}")
+    print("Old chats: three different limits get confused. (1) Provider quota "
+          "(HTTP 429, class 'quota') is a provider limit; a new chat working while "
+          "an old chat is limited was historically that per-session free-tier quota, "
+          "which this gateway does not evade. (2) Model context window (class "
+          "'context-limit'): compact the session in OpenCode or start a new session "
+          "with a summary; history is never silently deleted here. "
+          f"(3) Gateway request-body limit is {max_body_bytes()} bytes "
+          "(ASANAGI_MAX_BODY_BYTES, 1048576-67108864); over-limit requests get a "
+          "clear local 413 (class 'body-limit') and are not sent upstream.")
     print("Gateway availability is not inference availability: inference needs "
           "the authorized upstream behind the gateway to answer.")
     return 0

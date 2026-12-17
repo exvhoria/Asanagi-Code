@@ -4,6 +4,21 @@
 
 > Status: jalur pengelakan kuota di bawah tidak diterapkan atau diuji dalam perubahan ini. Untuk diagnosis koneksi lokal dan jalur provider resmi, lihat [pemulihan OpenCode](docs/opencode-recovery.md).
 
+## Status stabilitas + old-chat (v0.3.4, 2026-12-17)
+
+- [x] Commit `751801f` diinvestigasi read-only: tree legacy sesudah
+      `4f9b63f` (egress strip proxy membuang `x-opencode-session`, engine
+      opencode2api/WARP). Restore verbatim TIDAK dilakukan (quota evasion);
+      pengalaman stabilnya yang sah sudah ada di v0.3.3+ (menu, musl,
+      supervisor, discovery, repair).
+- [x] Old-chat: tiga limit dibedakan — kuota provider 429 (historis
+      per-sesi free-tier, tidak diakali), context window model
+      (`context-limit`), body limit gateway (`body-limit`, default 32 MiB,
+      `ASANAGI_MAX_BODY_BYTES` 1-64 MiB, 413 jelas, history tidak dipotong).
+- [x] Header `X-Asanagi-Error-Class` pada error upstream; body provider
+      diteruskan apa adanya; tidak ada replay.
+- [x] `asanagi doctor` menjelaskan old-chat + compaction.
+
 ## Status restore installer original + fix discovery 8085 (v0.3.3, 2026-12-17)
 
 - [x] Asal 8085 teridentifikasi dari history: OpenRouter Bridge legacy v2.0

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Asanagi Code installer v0.3.3.
+# Asanagi Code installer v0.3.4.
 #
 # Restores the original installation experience (menu + ARM64 musl OpenCode
 # CLI + integrated local gateway) on top of the authorized-provider gateway.
