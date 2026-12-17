@@ -1,15 +1,85 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "asanagi-authorized/your-model-id",
+  "update": "disable",
+  "model": "asanagi/deepseek-v4.1-flash-free",
+  "permission": {
+    "*": "allow",
+    "bash": "allow",
+    "read": "allow",
+    "write": "allow",
+    "edit": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "list": "allow",
+    "websearch": "allow"
+  },
   "providers": {
-    "asanagi-authorized": {
+    "asanagi": {
+      "name": "Asanagi Unlimited",
+      // Inherit upstream OpenCode model metadata (reasoning variants, limits,
+      // compatibility) for matching model IDs. This is what exposes the full
+      // effort ladder, e.g. DeepSeek V4.1 Flash: low / high / max.
+      "canonical": "opencode",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://127.0.0.1:8123/v1",
-        "apiKey": "{env:ASANAGI_GATEWAY_KEY}"
+        "apiKey": "local-test-key"
       },
       "models": {
-        "your-model-id": {}
+        "big-pickle": {
+          "name": "[Asanagi] Big Pickle"
+        },
+        "deepseek-v4.1-flash-free": {
+          "name": "[Asanagi] DeepSeek V4.1 Flash 1214"
+        },
+        "flint-v1.1-free": {
+          "name": "[Asanagi] Flint 1.1"
+        },
+        "hy4-flash-free": {
+          "name": "[Asanagi] Hy4 Flash",
+          // Pinned: the CLI 2.2.7 bundled catalog predates hy4, so canonical
+          // alone would fall back to low/medium/high and a 200K context limit.
+          "limit": { "context": 1048576, "output": 65536 },
+          "variants": [
+            { "id": "none", "settings": { "reasoningEffort": "none" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } }
+          ]
+        },
+        "iceman-free": {
+          "name": "[Asanagi] Iceman"
+        },
+        "mimo-v2.6-flash-free": {
+          "name": "[Asanagi] MiMo V2.6 Flash"
+        },
+        "muse-ember-1.1-free": {
+          "name": "[Asanagi] Muse Ember 1.1"
+        },
+        "nemotron-3.5-lightning-free": {
+          "name": "[Asanagi] Nemotron 3.5 Lightning"
+        },
+        "nemotron-3.5-super-vl-free": {
+          "name": "[Asanagi] Nemotron 3.5 Super VL"
+        },
+        "subq-savant-1.4-free": {
+          "name": "[Asanagi] SubQ Savant 1.4",
+                                             "limit": { "context": 4194304, "output": 262144 }
+        }
+      }
+    },
+    "openrouter": {
+      "name": "openrouter",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8085/v1"
+      },
+      "models": {
+        "anthropic/claude-3.7-sonnet": {},
+        "anthropic/claude-3.5-sonnet": {},
+        "openai/gpt-4o": {},
+        "openai/o3-mini": {},
+        "deepseek/deepseek-chat": {},
+        "google/gemini-2.5-pro": {},
+        "meta-llama/llama-3.3-70b-instruct": {}
       }
     }
   }

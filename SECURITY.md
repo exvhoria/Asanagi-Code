@@ -1,12 +1,5 @@
 # Security & VirusTotal
 
-> **Catatan 2026-12-17:** tabel hash/VirusTotal di bawah adalah catatan
-> historis untuk artefak legacy sebelum authorized gateway (v0.3.x) dan tidak
-> berlaku untuk `install.sh` saat ini. Installer authorized tidak mengunduh
-> binary gateway, CLI, atau proxy pool; ia membangun zipapp lokal dari source
-> checkout. Jangan anggap hash lama sebagai verifikasi file sekarang.
-
-
 All published Asanagi Code artifacts were scanned with **VirusTotal** on
 **2026-11-19** using the official API v3. Every file returned **0 malicious and
 0 suspicious detections**.

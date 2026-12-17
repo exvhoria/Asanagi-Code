@@ -1,18 +1,5 @@
 # Referensi Repo & Catatan openhop — Lengkap untuk ChatGPT
 
-
-> v0.3.3: menu installer original + instalasi musl direstore di atas gateway authorized; port 8085 adalah OpenRouter Bridge legacy v2.0 dan kini diklasifikasi profil lokal, bukan upstream (fix discovery). Pipeline benar: OpenCode -> gateway lokal 8123 -> upstream sah; 8080/8085/8125 legacy tidak dipakai.
->
-> v0.3.2: launcher authorized kini mendeteksi dan memakai ulang config OpenCode existing; profil legacy 8123/8125 di bawah tetap historis, dipertahankan di config pengguna, dan tidak dipakai sebagai upstream. Lihat docs/authorized-gateway.md.
-> Repair branch: the old quota-bypass checklist is historical. The [authorized gateway and safe installer](docs/authorized-gateway.md) implement only connection-failure fallback. Android and live inference are not yet verified.
-
-> Catatan: ini referensi historis, bukan hasil verifikasi saat ini. Lihat [pemulihan OpenCode](docs/opencode-recovery.md) untuk diagnosis lokal dan penggunaan provider resmi tanpa rotasi identitas.
-
-> Konsistensi 2026-12-17 (v0.3.1): referensi openhop di bawah tetap historis.
-> Implementasi saat ini adalah authorized gateway dengan fallback kegagalan
-> koneksi saja; tidak ada rotasi identitas, session stripping, atau pengelakan
-> kuota. Lihat `docs/authorized-gateway.md`.
-
 ## 1. openhop (Utama — Metode Paling Laris)
 - **URL**: https://openhop.cfd/source/
 - **Source ZIP**: https://openhop.cfd/download/openhop-source-e796fe9.zip

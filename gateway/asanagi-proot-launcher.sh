@@ -36,7 +36,7 @@ fi
 # Keep the self-healing helpers alive from either side of the split runtime.
 for helper in watchdog.sh watchdog2.sh supervisor-keeper.sh dns-healer.sh; do
     [ -x "$GW/$helper" ] || continue
-    pat="${helper//./\\.}"
+    pat="$GW/$helper"
     pgrep -f "$pat" >/dev/null 2>&1 || setsid nohup "$GW/$helper" </dev/null >/dev/null 2>&1 &
 done
 
