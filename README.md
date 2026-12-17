@@ -81,6 +81,33 @@ method in `egress-method` differs from `egress-method.active`.
 
 Calling `asanagi` now runs a preflight for you: it starts any missing watchdog/keeper/healer, tests `/healthz`, applies `repair-gateway.sh` automatically when the gateway is down or degraded, and refreshes the provider's model list from the gateway's live catalog (`scripts/sync-models.sh`) so retired models are never offered. You should not need to run any repair script by hand. PRoot mode additionally applies the Android group-ID fix at launch.
 
+### Automatic SQLite DB self-heal
+`asanagi` checks `~/.local/share/opencode/opencode.db` before starting the CLI.
+If the file is zero-byte or malformed, it is moved aside to
+`opencode.db.corrupted.<timestamp>` (stale `-wal`/`-shm` files are removed) and
+OpenCode creates a fresh database; a healthy or busy/locked database is left
+untouched. `asanagi doctor` reports the DB status, session count, and any
+sessions whose latest message ended on a terminal `Free usage limit` error.
+Those sessions are **never deleted automatically** — clean them only on
+request:
+
+```sh
+asanagi repair-db                 # full PRAGMA quick_check(1); resets if corrupt
+asanagi repair-db --purge-stuck   # backup first, then remove terminal quota-error sessions
+```
+
+`--purge-stuck` writes a full backup next to the DB
+(`opencode.db.bak-quota.<timestamp>`) before deleting anything, and only
+matches sessions whose newest user/assistant message is an actual JSON quota
+error (`provider.quota` / `Free usage limit`), supporting both the V2
+(`session_v2` / `session_message` / `session_part`) and legacy v1 schemas.
+
+#### Updates audited from `opencode-termux-unlimited`
+We track [`leangtg123-art/opencode-termux-unlimited`](https://github.com/leangtg123-art/opencode-termux-unlimited) for applicable fixes while keeping Asanagi's quota-bypass gateway intact:
+- **Already present (verified)**: gateway engine v1.5.2 with SHA-256 verification, WARP IPv6 egress with `proxy_fallback` (our pool of 32 and retry count 12 are stronger than the reference defaults), anchored PID lifecycle (no broad `pkill -f opencode2api`), SSL certificate environment wiring, and the Tor SOCKS5h fallback.
+- **Adopted**: the SQLite DB self-heal and opt-in terminal quota-session cleanup (adapted from v2.0.5/v2.0.6, described above).
+- **Not applied**: its `opencode-context-guard.js` targets OpenCode v1.19.5's glibc plugin API; Asanagi runs OpenCode v2.2.7 (musl), whose plugin loader requires a `{ id, setup/effect }` definition and has no v1 `chat.params` / `experimental.*` hooks. Its v1 `compaction.prune` key is not part of V2's schema, and its example `compaction.auto: false` was intentionally not copied — V2 keeps upstream auto-compaction defaults and Asanagi's stronger WARP/retry tuning.
+
 ### Tor + custom proxy fallback (openhop method)
 
 When the WARP IPv6 pool is exhausted (every exit cooling after 429), the engine
@@ -202,10 +229,9 @@ opencode run --model asanagi/deepseek-v4.1-flash-free#max "Review this migration
 
 ## Manual Emergency Recovery
 
-```bash
-pkill -9 -f "opencode2api -config"   # kill gateway
-rm ~/.opencode-proxy/config.json.*.json ~/.opencode-proxy/config.json.models.* 2>/dev/null
-cd ~/.opencode-proxy && nohup ./bin/opencode2api -config config.json >> proxy.log 2>&1 &
+```sh
+bash ~/.opencode-proxy/gateway-launch.sh stop   # stops only the gateway's exact PID
+bash ~/.opencode-proxy/gateway-launch.sh start  # resolver check + health wait
 ```
 
 ## Engine Build Notes

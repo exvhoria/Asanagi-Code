@@ -11,7 +11,8 @@
 #    [4] Gateway Custom     use only custom proxies[] from config.json
 #    [5] Dual Gateway       Gateway + OpenRouter bridge (:8085)
 #    [6] Direct             no gateway (opencode.json)
-#  Also: doctor | repair | update | kill | uninstall | -1 | -2 | -0
+#  Also: doctor | repair | repair-db [--purge-stuck] | update | kill | uninstall
+#        -1 | -2 | -0
 #        --method gateway|tor|direct|custom|dual|off
 #  Rollback to the v1 stack: opencode-v1
 # ============================================================================
@@ -65,6 +66,7 @@ BRIDGE_CLI="$THOME/.local/bin/openrouter-bridge"
 OPENROUTER_CONFIG="$THOME/.config/openrouter-bridge/config.json"
 CONFIG_FILE="$HOME/.config/opencode/opencode.jsonc"
 [ -f "$CONFIG_FILE" ] || CONFIG_FILE="$HOME/.config/opencode/opencode.json"
+DB_FILE="$HOME/.local/share/opencode/opencode.db"
 REPO_CANDIDATES=(
     "/storage/emulated/0/Asanagi Code"
     "$HOME/storage/shared/Asanagi Code"
@@ -80,6 +82,243 @@ find_repo_dir() {
         [ -f "$d/install.sh" ] && { echo "$d"; return 0; }
     done
     return 1
+}
+
+# ---- OpenCode SQLite DB self-heal (from opencode-termux-unlimited v2.0.5/6) --
+# A corrupted database is backed up and reset automatically at launch.
+# Terminal quota-error sessions ("Free usage limit") are detected precisely
+# from JSON error objects and only removed on explicit request via
+# `asanagi repair-db --purge-stuck`, after a full backup, so regular launches
+# never delete user conversations.
+db_tool() {
+    [ -f "$DB_FILE" ] || { [ "${1:-preflight}" = "inspect" ] && echo "missing"; return 0; }
+    python3 - "$DB_FILE" "${1:-preflight}" <<'PY' 2>/dev/null || true
+import json, os, sqlite3, sys, time
+
+db = sys.argv[1]
+mode = sys.argv[2] if len(sys.argv) > 2 else "preflight"
+
+def quota_error(err):
+    if not isinstance(err, dict):
+        return False
+    if str(err.get("type", "")) == "provider.quota":
+        return True
+    if "free usage limit" in str(err.get("message", "")).lower():
+        return True
+    try:
+        return "free usage limit" in json.dumps(err).lower()
+    except Exception:
+        return False
+
+def reset_db():
+    ts = int(time.time())
+    bak = "%s.corrupted.%d" % (db, ts)
+    n = 1
+    while os.path.exists(bak):
+        bak = "%s.corrupted.%d.%d" % (db, ts, n)
+        n += 1
+    try:
+        os.replace(db, bak)
+        for ext in ("-wal", "-shm"):
+            p = db + ext
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        return bak
+    except OSError:
+        return None
+
+def tables_of(con):
+    return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+def stuck_sessions(con, tables):
+    stuck = set()
+    has_sm = "session_message" in tables
+    if has_sm:
+        newest = dict(con.execute(
+            "SELECT session_id, MAX(COALESCE(seq, time_created)) FROM session_message "
+            "WHERE type IN ('user','assistant') GROUP BY session_id"
+        ).fetchall())
+        rows = con.execute(
+            "SELECT session_id, seq, time_created, data FROM session_message "
+            "WHERE type='assistant' AND json_valid(data) "
+            "AND json_extract(data,'$.finish')='error'"
+        ).fetchall()
+        for sid, seq, tc, data in rows:
+            key = seq if seq is not None else tc
+            if newest.get(sid) != key:
+                continue
+            try:
+                d = json.loads(data)
+            except Exception:
+                continue
+            if d.get("finish") == "error" and quota_error(d.get("error")):
+                stuck.add(sid)
+    if "message" in tables:
+        newest_tc = dict(con.execute(
+            "SELECT session_id, MAX(time_created) FROM message GROUP BY session_id"
+        ).fetchall())
+        rows = con.execute(
+            "SELECT session_id, time_created, data FROM message "
+            "WHERE json_valid(data) AND json_extract(data,'$.error') IS NOT NULL"
+        ).fetchall()
+        for sid, tc, data in rows:
+            if newest_tc.get(sid) != tc or sid in stuck:
+                continue
+            if has_sm:
+                try:
+                    n = con.execute("SELECT count(*) FROM session_message WHERE session_id=?", (sid,)).fetchone()[0]
+                except sqlite3.Error:
+                    n = 0
+                if n:
+                    continue
+            try:
+                d = json.loads(data)
+            except Exception:
+                continue
+            if quota_error(d.get("error")):
+                stuck.add(sid)
+    return sorted(stuck)
+
+if not os.path.isfile(db):
+    if mode == "inspect":
+        print("missing")
+    sys.exit(0)
+
+corrupt = False
+con = None
+if os.path.getsize(db) == 0:
+    corrupt = True
+else:
+    try:
+        con = sqlite3.connect(db, timeout=1.5)
+        con.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        tabs = tables_of(con)
+        if "session" in tabs:
+            con.execute("SELECT count(*) FROM session").fetchone()
+        if mode == "repair":
+            row = con.execute("PRAGMA quick_check(1)").fetchone()
+            if not row or str(row[0]).lower() != "ok":
+                corrupt = True
+    except sqlite3.OperationalError as e:
+        msg = str(e).lower()
+        if "locked" in msg or "busy" in msg:
+            if con is not None:
+                try: con.close()
+                except Exception: pass
+            print("locked")
+            sys.exit(0)
+        if "unable to open" in msg:
+            if con is not None:
+                try: con.close()
+                except Exception: pass
+            if mode == "inspect":
+                print("unavailable")
+            sys.exit(0)
+        corrupt = True
+    except sqlite3.DatabaseError:
+        corrupt = True
+
+if corrupt:
+    if con is not None:
+        try: con.close()
+        except Exception: pass
+    if mode == "inspect":
+        print("corrupt")
+        sys.exit(0)
+    bak = reset_db()
+    print(("repaired:" + bak) if bak else "corrupt-unfixed")
+    sys.exit(0)
+
+try:
+    if mode == "preflight":
+        sys.exit(0)
+    tabs = tables_of(con)
+    if mode == "repair":
+        print("ok")
+        sys.exit(0)
+    if mode == "inspect":
+        tbl = "session_v2" if "session_v2" in tabs else "session"
+        n = con.execute("SELECT count(*) FROM %s" % tbl).fetchone()[0] if tbl in tabs else 0
+        q = len(stuck_sessions(con, tabs)) if tbl in tabs else 0
+        print("ok %d %d" % (n, q))
+        sys.exit(0)
+    if mode == "purge":
+        stuck = stuck_sessions(con, tabs)
+        if not stuck:
+            print("stuck:0")
+            sys.exit(0)
+        con.close()
+        con = sqlite3.connect(db, timeout=5.0)
+        ts = int(time.time())
+        bak = "%s.bak-quota.%d" % (db, ts)
+        k = 1
+        while os.path.exists(bak):
+            bak = "%s.bak-quota.%d.%d" % (db, ts, k)
+            k += 1
+        bcon = sqlite3.connect(bak)
+        try:
+            con.backup(bcon)
+        finally:
+            bcon.close()
+        con.execute("PRAGMA foreign_keys=ON")
+        for sid in stuck:
+            if "session" in tabs:
+                con.execute("DELETE FROM session WHERE id=?", (sid,))
+            if "session_v2" in tabs:
+                con.execute("DELETE FROM session_v2 WHERE id=?", (sid,))
+        con.commit()
+        print("stuck:%d" % len(stuck))
+        print("backup:%s" % bak)
+        sys.exit(0)
+except sqlite3.Error as e:
+    print("error:" + str(e))
+finally:
+    if con is not None:
+        try: con.close()
+        except Exception: pass
+PY
+}
+
+repair_db_auto() {
+    local r
+    r=$(db_tool preflight)
+    case "$r" in
+        repaired:*) echo -e "${YELLOW}[!] OpenCode database was corrupted; backed up to ${r#repaired:} and reset.${NC}" ;;
+        corrupt-unfixed) echo -e "${RED}[!] OpenCode database is corrupted and could not be moved aside: $DB_FILE${NC}" ;;
+    esac
+}
+
+repair_db_cli() {
+    local purge=0 arg
+    for arg in "$@"; do
+        case "$arg" in --purge-stuck|--purge) purge=1 ;; esac
+    done
+    local r
+    r=$(db_tool repair)
+    case "$r" in
+        repaired:*) echo -e "${GREEN}[+] Corrupted database backed up to ${r#repaired:} and reset.${NC}" ;;
+        corrupt-unfixed) echo -e "${RED}[-] Database is corrupted but could not be moved aside: $DB_FILE${NC}"; return 1 ;;
+        locked) echo -e "${YELLOW}[!] Database is in use; stop OpenCode first and retry.${NC}"; return 1 ;;
+        ok) echo -e "${GREEN}[+] OpenCode database integrity OK.${NC}" ;;
+        *) echo -e "${YELLOW}[!] Database check skipped: ${r:-no database yet}${NC}" ;;
+    esac
+    if [ "$purge" = "1" ]; then
+        local p
+        p=$(db_tool purge)
+        case "$p" in
+            stuck:0) echo -e "${GREEN}[+] No terminal quota-error sessions found.${NC}" ;;
+            stuck:*)
+                local n bk
+                n=$(printf '%s\n' "$p" | sed -n 's/^stuck://p' | head -1)
+                bk=$(printf '%s\n' "$p" | sed -n 's/^backup://p' | head -1)
+                echo -e "${GREEN}[+] Purged $n stuck quota-error session(s). Backup: ${bk:-$DB_FILE}${NC}" ;;
+            *) echo -e "${YELLOW}[!] Purge skipped: ${p:-unknown}${NC}" ;;
+        esac
+    fi
+    return 0
 }
 
 run_doctor() {
@@ -160,6 +399,25 @@ run_doctor() {
         echo -e "${RED}NOT FOUND${NC}"; issues=$((issues+1))
     fi
 
+    echo -n "[*] OpenCode database... "
+    local __db
+    __db=$(db_tool inspect 2>/dev/null | head -1)
+    case "$__db" in
+        missing) echo -e "${YELLOW}NOT CREATED YET (auto-created on first launch)${NC}" ;;
+        ok\ *)
+            local __s __q
+            __s=$(printf '%s' "$__db" | awk '{print $2}')
+            __q=$(printf '%s' "$__db" | awk '{print $3}')
+            if [ "${__q:-0}" -gt 0 ] 2>/dev/null; then
+                echo -e "${YELLOW}OK ($__s sessions; $__q stuck quota session(s) — run: asanagi repair-db --purge-stuck)${NC}"
+            else
+                echo -e "${GREEN}OK ($__s sessions)${NC}"
+            fi ;;
+        corrupt) echo -e "${RED}CORRUPTED (next launch backs up and resets it; or run: asanagi repair-db)${NC}"; issues=$((issues+1)) ;;
+        locked) echo -e "${YELLOW}IN USE (another OpenCode process holds the database)${NC}" ;;
+        *) echo -e "${YELLOW}UNAVAILABLE${NC}" ;;
+    esac
+
     [ -f "$HOME/.local/bin/opencode-v1" ] && echo -e "[i] v1 rollback available: ${BOLD}opencode-v1${NC}" || true
     echo ""
     if [ $issues -eq 0 ]; then echo -e "${GREEN}${BOLD}[✓] All core systems operational.${NC}"
@@ -168,6 +426,7 @@ run_doctor() {
 }
 
 repair_asanagi() {
+    repair_db_cli || true
     echo -e "${CYAN}[*] Re-running the Asanagi installer (binary + wrapper + config refresh)...${NC}"
     local repo; repo=$(find_repo_dir) || repo=""
     if [ -n "$repo" ]; then
@@ -346,6 +605,7 @@ ensure_bridge() {
 # ---- command routing -------------------------------------------------------
 case "${1:-}" in
     doctor|--doctor)        run_doctor ;;
+    repair-db|--repair-db)  repair_db_cli "${@:2}"; exit 0 ;;
     repair|--repair)        repair_asanagi; exit 0 ;;
     update|upgrade|--update|--upgrade) update_asanagi; exit 0 ;;
     uninstall|--uninstall)  echo "Run the uninstaller: sh \"$(find_repo_dir || echo '/storage/emulated/0/Asanagi Code')/uninstall.sh\""; exit 0 ;;
@@ -571,6 +831,9 @@ if [ "$STANDALONE" = "1" ]; then
             ;;
     esac
 fi
+
+# Preflight: SQLite DB integrity self-heal (backup + reset only when corrupt).
+repair_db_auto
 
 # Preflight: corrupted binary auto-recovery (with recursion guard — the
 # repair path re-runs install.sh, which must never re-trigger repair).

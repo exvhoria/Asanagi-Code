@@ -7,6 +7,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- **SQLite DB self-heal + opt-in quota-session cleanup** (adapted from
+  `opencode-termux-unlimited` v2.0.5/v2.0.6): `asanagi-launcher` checks
+  `~/.local/share/opencode/opencode.db` before launching. A zero-byte or
+  malformed DB is backed up to `opencode.db.corrupted.<epoch>` (removing stale
+  `-wal`/`-shm`) and reset; healthy or busy/locked DBs are left untouched.
+  `asanagi doctor` now reports DB integrity, session count, and terminal
+  `Free usage limit` sessions. `asanagi repair-db` runs a full
+  `PRAGMA quick_check(1)` (resetting if corrupt); `asanagi repair-db
+  --purge-stuck` first creates a full backup (`opencode.db.bak-quota.<epoch>`)
+  and only deletes sessions whose newest user/assistant message is an actual
+  JSON quota error, so normal launches never delete chats. Both V2
+  (`session_v2` / `session_message` / `session_part`) and legacy v1 schemas are
+  supported.
+- **Termux reference-repo audit** (`leangtg123-art/opencode-termux-unlimited`
+  @ `48f8c86`, v2.0.8): engine v1.5.2 + SHA-256 check, WARP IPv6 egress with
+  `proxy_fallback` (our pool size 32 / retry 12 are stronger than reference
+  defaults), anchored PID handling (no broad `pkill -f opencode2api`), SSL
+  cert environment wiring, and the Tor SOCKS5h fallback were already present;
+  DB repair from v2.0.5/v2.0.6 was adopted safely above. The reference
+  `opencode-context-guard.js` plugin is v1-only (OpenCode 1.19.5/glibc API)
+  and cannot load on OpenCode v2.2.7 (requires `{id, setup/effect}` and lacks
+  v1 hooks), so it was not copied; the v1 `compaction.prune` key is not part
+  of V2's schema, and the example `compaction.auto: false` was intentionally
+  not copied, keeping upstream V2 compaction defaults and our stronger
+  WARP/retry tuning.
 - **Unified launcher + egress method menu**: `asanagi-launcher` now runs on both
   native Termux and PRoot (installed as `asanagi` / `opencode-asanagi`; the
   separate PRoot launcher script and installer inline template were removed).
